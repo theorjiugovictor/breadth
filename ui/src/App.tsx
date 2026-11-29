@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { EDGE_KINDS, LAYERS, type FlowGraph, type Insight, type Severity } from "@breadth/schema";
-import { RULES, runInsights, withoutRemoved } from "@breadth/insights";
+import { applyTargetPlan, checkConvergence, emptyTargetPlan, isPlanEmpty, renderAgentBrief, RULES, runInsights, withoutRemoved, type ProposedNode, type TargetPlan } from "@breadth/insights";
 import { ancestors, buildIndex, commonAncestor, defaultFocus, ROOT } from "./graph/model";
 import { computeView, MORE_ID, type Filters } from "./graph/view";
 import { Canvas, type InsightHighlight, type TraceOverlay } from "./components/Canvas";
+import { Hologram3D, type ArchitectTool } from "./components/Hologram3D";
+import { ArchitectDock } from "./components/ArchitectDock";
 import { Sidebar, type SideTab } from "./components/Sidebar";
 import { TopBar, Logo } from "./components/TopBar";
 import { SidePanel, type Tab } from "./components/SidePanel";
@@ -213,12 +215,18 @@ interface WorkspaceProps {
 
 function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, onTheme, onOpenFile, onDemo }: WorkspaceProps) {
   const [showNotice, setShowNotice] = useState(!!notice);
-  const index = useMemo(() => buildIndex(graph), [graph]);
+  const [targetPlan, setTargetPlan] = useState<TargetPlan>(() => emptyTargetPlan());
+  const [archTool, setArchTool] = useState<ArchitectTool>("select");
+  const [wireFrom, setWireFrom] = useState<string>();
+  const [autoRotate, setAutoRotate] = useState(true);
+  const [syncStatus, setSyncStatus] = useState<string>();
+  const effectiveGraph = useMemo(() => (isPlanEmpty(targetPlan) ? graph : applyTargetPlan(graph, targetPlan)), [graph, targetPlan]);
+  const index = useMemo(() => buildIndex(effectiveGraph), [effectiveGraph]);
   const [focus, setFocus] = useState(() => defaultFocus(index));
   const [selected, setSelected] = useState<string>();
   const [centerOn, setCenterOn] = useState<string>();
   const [filters, setFilters] = useState<Filters>({ layers: new Set(LAYERS), edgeKinds: new Set(EDGE_KINDS) });
-  const [mode, setMode] = useState<"map" | "trace">("map");
+  const [mode, setMode] = useState<"map" | "trace" | "architect">("map");
   const [execId, setExecId] = useState(index.executions[0]?.id);
   const [stepIdx, setStepIdx] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -481,6 +489,92 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
   }, [focus, index, mode, exec, goTo]);
 
   const selectedReal = selected && index.nodes.has(selected) ? selected : undefined;
+  const convergence = useMemo(() => checkConvergence(graph, targetPlan), [graph, targetPlan]);
+
+  // Load any saved TargetPlan from the local breadth server on mount.
+  useEffect(() => {
+    fetch("/api/plan")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { plan?: TargetPlan | null } | null) => {
+        if (data?.plan) setTargetPlan(data.plan);
+      })
+      .catch(() => {
+        /* static pages mode */
+      });
+  }, []);
+
+  const handleArchNodeAction = useCallback(
+    (id: string) => {
+      if (archTool === "remove") {
+        setTargetPlan((p) => ({
+          ...p,
+          removeNodes: p.removeNodes.includes(id) ? p.removeNodes.filter((x) => x !== id) : [...p.removeNodes, id],
+        }));
+        return;
+      }
+      if (archTool === "wire" || archTool === "invariant") {
+        if (!wireFrom) {
+          setWireFrom(id);
+          return;
+        }
+        if (wireFrom === id) {
+          setWireFrom(undefined);
+          return;
+        }
+        const fromName = index.nodes.get(wireFrom)?.name ?? wireFrom;
+        const toName = index.nodes.get(id)?.name ?? id;
+        if (archTool === "wire") {
+          setTargetPlan((p) => ({
+            ...p,
+            addEdges: [
+              ...p.addEdges,
+              { id: `ghost:edge:${Date.now().toString(36)}`, from: wireFrom, to: id, kind: "call", label: `${fromName} → ${toName}` },
+            ],
+          }));
+        } else {
+          setTargetPlan((p) => ({
+            ...p,
+            invariants: [
+              ...p.invariants,
+              {
+                id: `inv:arch-${Date.now().toString(36)}`,
+                name: `${fromName} must traverse ${toName}`,
+                description: `Pinned in Architect 3D: ${fromName} must reach ${toName}`,
+                severity: "high",
+                rule: { type: "must_traverse", from: wireFrom, through: id },
+                status: "certified",
+              },
+            ],
+          }));
+        }
+        setWireFrom(undefined);
+      }
+    },
+    [archTool, wireFrom, index],
+  );
+
+  const syncPlanToAgent = useCallback(async () => {
+    const brief = renderAgentBrief(targetPlan, convergence);
+    try {
+      await navigator.clipboard?.writeText(brief);
+    } catch {
+      /* clipboard blocked */
+    }
+    try {
+      const res = await fetch("/api/plan", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-breadth": "1" },
+        body: JSON.stringify(targetPlan),
+      });
+      if (res.ok) {
+        setSyncStatus("Synced to MCP (breadth_target_plan) & copied brief");
+        return;
+      }
+    } catch {
+      /* static demo mode */
+    }
+    setSyncStatus("Copied agent brief to clipboard");
+  }, [targetPlan, convergence]);
 
   return (
     <div className={`app${sideOpen ? "" : " no-side"}${graph.diff ? " diff-mode" : ""}`}>
@@ -522,20 +616,70 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
         onChange={selectChange}
       />
       <main className="canvas-area">
-        <Canvas
-          view={view}
-          selected={selectedReal ? view.repOf(selectedReal) : undefined}
-          trace={trace}
-          theme={theme}
-          centerOn={centerOn}
-          highlight={highlight}
-          flags={flags}
-          marks={diffMarks ? new Map([...diffMarks, ...markKinds]) : live ? markKinds : undefined}
-          edgeMarks={edgeMarks}
-          live={!!live}
-          onSelect={(id) => setSelected(id === MORE_ID ? undefined : id)}
-          onDrill={drill}
-        />
+        {mode === "architect" ? (
+          <>
+            <Hologram3D
+              view={view}
+              selected={selectedReal ? view.repOf(selectedReal) : undefined}
+              theme={theme}
+              tool={archTool}
+              wireFrom={wireFrom}
+              autoRotate={autoRotate}
+              onSelect={(id) => setSelected(id === MORE_ID ? undefined : id)}
+              onDrill={drill}
+              onNodeAction={handleArchNodeAction}
+            />
+            <ArchitectDock
+              plan={targetPlan}
+              convergence={convergence}
+              tool={archTool}
+              wireFromName={wireFrom ? index.nodes.get(wireFrom)?.name ?? wireFrom : undefined}
+              autoRotate={autoRotate}
+              syncStatus={syncStatus}
+              onTool={(t) => {
+                setArchTool(t);
+                setWireFrom(undefined);
+              }}
+              onToggleRotate={() => setAutoRotate((r) => !r)}
+              onAddNode={(n: ProposedNode) => setTargetPlan((p) => ({ ...p, addNodes: [...p.addNodes, n] }))}
+              onRemoveItem={(kind, id) =>
+                setTargetPlan((p) => ({
+                  ...p,
+                  addNodes: kind === "addNode" ? p.addNodes.filter((x) => x.id !== id) : p.addNodes,
+                  addEdges: kind === "addEdge" ? p.addEdges.filter((x) => x.id !== id) : p.addEdges,
+                  removeNodes: kind === "removeNode" ? p.removeNodes.filter((x) => x !== id) : p.removeNodes,
+                  invariants: kind === "invariant" ? p.invariants.filter((x) => x.id !== id) : p.invariants,
+                }))
+              }
+              onSync={syncPlanToAgent}
+              onCopyBrief={() => {
+                navigator.clipboard?.writeText(renderAgentBrief(targetPlan, convergence)).catch(() => {});
+                setSyncStatus("Copied agent brief to clipboard");
+              }}
+              onReset={() => {
+                setTargetPlan(emptyTargetPlan());
+                setWireFrom(undefined);
+                setSyncStatus(undefined);
+                fetch("/api/plan", { method: "DELETE", headers: { "x-breadth": "1" } }).catch(() => {});
+              }}
+            />
+          </>
+        ) : (
+          <Canvas
+            view={view}
+            selected={selectedReal ? view.repOf(selectedReal) : undefined}
+            trace={trace}
+            theme={theme}
+            centerOn={centerOn}
+            highlight={highlight}
+            flags={flags}
+            marks={diffMarks ? new Map([...diffMarks, ...markKinds]) : live ? markKinds : undefined}
+            edgeMarks={edgeMarks}
+            live={!!live}
+            onSelect={(id) => setSelected(id === MORE_ID ? undefined : id)}
+            onDrill={drill}
+          />
+        )}
         {insight && (
           <div className="insight-banner">
             <span>{insight.title}</span>

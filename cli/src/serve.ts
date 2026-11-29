@@ -1,9 +1,11 @@
-import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { FlowGraph } from "@breadth/schema";
+import { checkConvergence, renderAgentBrief, TARGET_PLAN_FILE, TARGET_PLAN_SCHEMA, type TargetPlan } from "@breadth/insights";
+import { loadOntology } from "./config.js";
 import { EXPLAIN_SYSTEM, explainPrompt, noneProvider, type LLMProvider } from "./llm/provider.js";
 import type { LiveSession } from "./live.js";
 import { handleOtlp } from "./otlp.js";
@@ -69,6 +71,21 @@ export async function serve(opts: ServeOptions): Promise<string> {
   if (graphPath && !existsSync(graphPath)) throw new Error(`graph file not found: ${opts.graphFile}`);
   const llm = opts.llm ?? noneProvider;
   const currentGraph = (): FlowGraph => (opts.live ? opts.live.graph : (JSON.parse(readFileSync(graphPath!, "utf8")) as FlowGraph));
+  const planRoot = () => opts.live?.target ?? (graphPath ? path.dirname(graphPath) : undefined);
+  const planFile = () => {
+    const r = planRoot();
+    return r ? path.join(r, TARGET_PLAN_FILE) : undefined;
+  };
+  let activePlan: TargetPlan | null = (() => {
+    const f = planFile();
+    if (!f || !existsSync(f)) return null;
+    try {
+      const raw = JSON.parse(readFileSync(f, "utf8")) as TargetPlan;
+      return raw?.schema === TARGET_PLAN_SCHEMA ? raw : null;
+    } catch {
+      return null;
+    }
+  })();
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -107,6 +124,33 @@ export async function serve(opts: ServeOptions): Promise<string> {
           const body = JSON.parse(await readBody(req, 8_000_000)) as { files?: unknown };
           opts.live.setBuffers(Array.isArray(body.files) ? body.files : []);
           return json(res, 202, { ok: true });
+        }
+        case "/api/plan": {
+          const root = planRoot();
+          const ont = root ? loadOntology(root) : undefined;
+          if (req.method === "POST") {
+            if (req.headers[LOCAL_HEADER] !== "1") return json(res, 403, { error: `missing ${LOCAL_HEADER} header` });
+            const raw = JSON.parse(await readBody(req, 1_000_000)) as TargetPlan;
+            if (!raw || raw.schema !== TARGET_PLAN_SCHEMA) return json(res, 400, { error: `invalid plan schema (expected ${TARGET_PLAN_SCHEMA})` });
+            activePlan = raw;
+            const f = planFile();
+            if (f) {
+              mkdirSync(path.dirname(f), { recursive: true });
+              writeFileSync(f, JSON.stringify(raw, null, 2) + "\n");
+            }
+            const convergence = checkConvergence(currentGraph(), activePlan, ont);
+            return json(res, 200, { ok: true, plan: activePlan, convergence, brief: renderAgentBrief(activePlan, convergence) });
+          }
+          if (req.method === "DELETE") {
+            if (req.headers[LOCAL_HEADER] !== "1") return json(res, 403, { error: `missing ${LOCAL_HEADER} header` });
+            activePlan = null;
+            const f = planFile();
+            if (f && existsSync(f)) rmSync(f, { force: true });
+            return json(res, 200, { ok: true });
+          }
+          if (!activePlan) return json(res, 200, { plan: null, convergence: null });
+          const convergence = checkConvergence(currentGraph(), activePlan, ont);
+          return json(res, 200, { plan: activePlan, convergence, brief: renderAgentBrief(activePlan, convergence) });
         }
         case "/api/explain": {
           if (req.headers[LOCAL_HEADER] !== "1") return json(res, 403, { error: `missing ${LOCAL_HEADER} header` });

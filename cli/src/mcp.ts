@@ -1,8 +1,9 @@
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { FlowEdge, FlowGraph, FlowNode, Insight, UncertaintyFlag } from "@breadth/schema";
 import { runCollectors, type CollectorOptions } from "@breadth/collectors";
-import { evaluateInvariants, runInsights, searchConcepts, type BreadthOntology } from "@breadth/insights";
+import { checkConvergence, evaluateInvariants, renderAgentBrief, runInsights, searchConcepts, TARGET_PLAN_FILE, TARGET_PLAN_SCHEMA, type BreadthOntology, type TargetPlan } from "@breadth/insights";
 import { loadOntology } from "./config.js";
 import { AGENTS } from "./hook.js";
 import { diffRefs } from "./diff.js";
@@ -36,6 +37,7 @@ interface Tool {
 interface Ctx {
   graph: () => Promise<{ graph: FlowGraph; live: boolean }>;
   ontology: () => BreadthOntology | undefined;
+  targetPlan: () => Promise<TargetPlan | null>;
   report: (summary: string, files: string[]) => Promise<boolean>;
   changes: (base?: string) => Promise<string>;
 }
@@ -230,6 +232,19 @@ const TOOLS: Tool[] = [
       }
       if (hits.length) out.push(...hits.map(line));
       return out.length ? out.join("\n") : "No matches.";
+    },
+  },
+  {
+    name: "breadth_target_plan",
+    description:
+      "Read the developer's active Architect Mode target plan (ghost components, target edges, and pinned invariants) and compute the live Eigenvalue convergence score against the actual codebase. Call this to implement visual architecture edits and verify convergence reaches 100%.",
+    inputSchema: schema({}),
+    async run(_args, ctx) {
+      const plan = await ctx.targetPlan();
+      if (!plan) return "No active Architect Mode target plan. The developer can stage one in `breadth watch` -> Architect 3D mode.";
+      const { graph } = await ctx.graph();
+      const convergence = checkConvergence(graph, plan, ctx.ontology());
+      return renderAgentBrief(plan, convergence);
     },
   },
   {
@@ -430,6 +445,25 @@ export async function runMcp(opts: McpOptions): Promise<void> {
     ontology() {
       return loadOntology(opts.root);
     },
+    async targetPlan() {
+      try {
+        const res = await fetch(`${base}/api/plan`, { signal: AbortSignal.timeout(800) });
+        if (res.ok) {
+          const data = (await res.json()) as { plan?: TargetPlan | null };
+          if (data.plan?.schema === TARGET_PLAN_SCHEMA) return data.plan;
+        }
+      } catch {
+        /* no breadth watch */
+      }
+      const f = path.join(opts.root, TARGET_PLAN_FILE);
+      if (!existsSync(f)) return null;
+      try {
+        const raw = JSON.parse(readFileSync(f, "utf8")) as TargetPlan;
+        return raw?.schema === TARGET_PLAN_SCHEMA ? raw : null;
+      } catch {
+        return null;
+      }
+    },
     async changes(base) {
       const { report } = await diffRefs({
         target: opts.root,
@@ -503,7 +537,7 @@ export async function runMcp(opts: McpOptions): Promise<void> {
           capabilities: { tools: {} },
           serverInfo: { name: "breadth", version: opts.version },
           instructions:
-            "breadth maps this codebase as a graph. At the start of each task call breadth_report_task with a one-line summary so the developer can follow your work on the live canvas. Use breadth_impact before changing a function others depend on, and breadth_node / breadth_find to see callers and callees without reading every file. Before finishing, call breadth_changes and tell the user about any high-severity behaviour change.",
+            "breadth maps this codebase as a graph. At the start of each task call breadth_report_task with a one-line summary so the developer can follow your work on the live canvas. If the developer staged visual changes in Architect 3D mode, call breadth_target_plan to inspect the target architecture and check convergence as you build. Use breadth_impact and breadth_ontology before changing critical code, and call breadth_changes before finishing.",
         });
       }
       case "ping":

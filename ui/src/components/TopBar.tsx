@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ChevronRight, Moon, PanelLeft, Play, Map as MapIcon, Sun, Upload, ChevronDown, House } from "lucide-react";
+import { Box, ChevronRight, Moon, PanelLeft, Play, Map as MapIcon, Sun, Upload, ChevronDown, House } from "lucide-react";
 import type { GraphIndex } from "../graph/model";
 import { ancestors, ROOT } from "../graph/model";
 import type { DemoEntry } from "../data";
@@ -8,13 +8,13 @@ import type { LiveState } from "../live";
 interface Props {
   index: GraphIndex;
   focus: string;
-  mode: "map" | "trace";
+  mode: "map" | "trace" | "architect";
   theme: "light" | "dark";
   graphName: string;
   fileName: string;
   demos: DemoEntry[];
   onFocus: (id: string) => void;
-  onMode: (m: "map" | "trace") => void;
+  onMode: (m: "map" | "trace" | "architect") => void;
   onTheme: () => void;
   onToggleSide: () => void;
   onOpenFile: () => void;
@@ -95,6 +95,15 @@ export function TopBar(p: Props) {
           aria-selected={p.mode === "trace"}
         >
           <Play size={13} /> Trace
+        </button>
+        <button
+          className={p.mode === "architect" ? "on" : ""}
+          onClick={() => p.onMode("architect")}
+          title="3D Spatial Hologram + Architect Mode: drop ghost components, wire edges, pin invariants, and send to your coding agent via MCP"
+          role="tab"
+          aria-selected={p.mode === "architect"}
+        >
+          <Box size={13} /> Architect 3D
         </button>
       </div>
       <button className="icon-btn" onClick={p.onOpenFile} title="Open a flowgraph.json" aria-label="Open file">

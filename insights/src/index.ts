@@ -63,6 +63,20 @@ export {
   type BreadthOntology,
   type InvariantViolation,
 } from "./ontology.js";
+export {
+  TARGET_PLAN_SCHEMA,
+  TARGET_PLAN_FILE,
+  emptyTargetPlan,
+  isPlanEmpty,
+  applyTargetPlan,
+  checkConvergence,
+  renderAgentBrief,
+  type ProposedNode,
+  type ProposedEdge,
+  type TargetPlan,
+  type ConvergenceItem,
+  type ConvergenceReport,
+} from "./architect.js";
 export { behaviourUnits, serviceFingerprint, type Unit } from "./units.js";
 export { staleEvidence } from "./rules/evidence-status.js";
 export { checkSpec, type SpecHints } from "./spec.js";
