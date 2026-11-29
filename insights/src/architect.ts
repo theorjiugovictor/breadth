@@ -241,52 +241,50 @@ export function checkConvergence(
 
 /** Render a crisp agent-executable brief (for MCP `breadth_target_plan` or clipboard copy). */
 export function renderAgentBrief(plan: TargetPlan, convergence?: ConvergenceReport): string {
-  const out: string[] = [
-    "# Target Architecture Plan: " + plan.title,
-    plan.intent ? "\nIntent: " + plan.intent : "",
-  ];
+  const out: string[] = ["# Target Architecture Plan: " + plan.title];
+  if (plan.intent) out.push("", "Intent: " + plan.intent);
   if (convergence) {
     const total = convergence.satisfied.length + convergence.remaining.length;
     const violText = convergence.violations.length ? ", " + convergence.violations.length + " invariant violation(s)" : "";
     const uncText = convergence.uncertainty.length ? " [" + convergence.uncertainty.join(", ") + "]" : "";
-    out.push("\nConvergence: " + convergence.score + "% (" + convergence.satisfied.length + "/" + total + " targets satisfied" + violText + ")" + uncText);
+    out.push("", "Convergence: " + convergence.score + "% (" + convergence.satisfied.length + "/" + total + " targets satisfied" + violText + ")" + uncText);
   }
   if (plan.addNodes.length) {
-    out.push("\n## Components to Add");
+    out.push("", "## Components to Add");
     for (const n of plan.addNodes) {
       const desc = n.description ? " — " + n.description : "";
       out.push("- Add " + n.kind + " `" + n.name + "` (layer: " + n.layer + ")" + desc);
     }
   }
   if (plan.removeNodes.length) {
-    out.push("\n## Components to Remove");
+    out.push("", "## Components to Remove");
     for (const id of plan.removeNodes) out.push("- Remove `" + id + "`");
   }
   if (plan.addEdges.length) {
-    out.push("\n## Connections to Wire");
+    out.push("", "## Connections to Wire");
     for (const e of plan.addEdges) {
       const lbl = e.label ? ": " + e.label : "";
       out.push("- `" + e.from + "` --(" + e.kind + lbl + ")--> `" + e.to + "`");
     }
   }
   if (plan.removeEdges.length) {
-    out.push("\n## Connections to Sever");
+    out.push("", "## Connections to Sever");
     for (const id of plan.removeEdges) out.push("- Remove edge `" + id + "`");
   }
   if (plan.invariants.length) {
-    out.push("\n## Pinned Architectural Invariants");
+    out.push("", "## Pinned Architectural Invariants");
     for (const inv of plan.invariants) {
       out.push("- [" + inv.severity + "] " + inv.name + ": " + inv.description);
     }
   }
   if (convergence?.remaining.length) {
-    out.push("\n## Still Remaining");
+    out.push("", "## Still Remaining");
     for (const r of convergence.remaining) out.push("- [ ] " + r.label);
   }
   if (convergence?.violations.length) {
-    out.push("\n## Invariant Violations");
+    out.push("", "## Invariant Violations");
     for (const v of convergence.violations) out.push("- ✖ [" + v.severity + "] " + v.text);
   }
-  out.push("\nVerify progress with `breadth_target_plan` and `breadth_changes` until convergence reaches 100% with 0 invariant violations.");
-  return out.filter(Boolean).join("\n");
+  out.push("", "Verify progress with `breadth_target_plan` and `breadth_changes` until convergence reaches 100% with 0 invariant violations.");
+  return out.join("\n");
 }

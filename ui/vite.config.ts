@@ -11,6 +11,13 @@ export default defineConfig(({ mode }) => ({
     outDir: mode === "pages" ? "../site-dist/app" : "dist",
     emptyOutDir: true,
     chunkSizeWarningLimit: 2500,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          graph: ["elkjs", "@xyflow/react"],
+        },
+      },
+    },
   },
   define: {
     __BREADTH_PAGES__: JSON.stringify(mode === "pages"),
