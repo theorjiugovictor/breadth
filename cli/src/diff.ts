@@ -5,7 +5,8 @@ import path from "node:path";
 import { mergeGraphs, type BehaviorChange, type FlowGraph, type FlowNode } from "@breadth/schema";
 import { applyPlan, linkCodeToInfra, linkGrpcNames, linkHttpCalls, runCollectors, type CollectorOptions } from "@breadth/collectors";
 import { stageOne } from "./workspace.js";
-import { describeChanges, runInsights, type ChangeReport } from "@breadth/insights";
+import { describeChanges, runInsights, type BreadthOntology, type ChangeReport } from "@breadth/insights";
+import { loadOntology } from "./config.js";
 import { liveText, type LiveInfo } from "./sources/apply.js";
 
 /** Marker so the GitHub Action updates its own comment instead of adding a new one each push. */
@@ -173,10 +174,13 @@ export async function diffRefs(opts: {
   plans?: PlanArg[];
   /** A repository of a workspace: scanned under its name, with the other repositories around it. */
   workspace?: { name: string; context: FlowGraph };
+  /** Optional certified ontology (`breadth.ontology.json`). */
+  ontology?: BreadthOntology;
 }): Promise<{ before: FlowGraph; after: FlowGraph; report: ChangeReport }> {
   const root = repoRoot(opts.target);
   const sub = path.relative(root, path.resolve(opts.target));
   const base = opts.base ?? defaultBase(root);
+  const ontology = opts.ontology ?? loadOntology(path.resolve(opts.target)) ?? loadOntology(root);
   const cleanups: (() => void)[] = [];
   try {
     const scanDir = (dir: string) => (opts.workspace ? scanInWorkspace(dir, opts.workspace, opts.collectors, opts.collectorOptions) : scan(dir, opts.collectors, opts.collectorOptions));
@@ -189,7 +193,7 @@ export async function diffRefs(opts: {
     const before = await at(base);
     const after = await at(opts.head);
     if (opts.plans?.length) for (const w of applyPlans(after, opts.plans)) opts.collectorOptions.log?.warn(w);
-    const report = describeChanges(before, after, { base: shortRef(root, base), head: opts.head ? shortRef(root, opts.head) : "working tree" });
+    const report = describeChanges(before, after, { base: shortRef(root, base), head: opts.head ? shortRef(root, opts.head) : "working tree", ontology });
     if (opts.workspace) acrossRepos(report, before, after, opts.workspace.name);
     return { before, after, report };
   } finally {
@@ -365,8 +369,10 @@ export function renderMarkdown(report: ChangeReport, before: FlowGraph, after: F
   }
   if (opts.comprehension) out.push(opts.comprehension, "");
   if (opts.live) out.push(`<sub>📈 Live traffic: ${opts.live}.</sub>`, "");
+  const unc = report.uncertainty?.length ? ` Uncertainty: ${report.uncertainty.join(", ")}.` : "";
+  const compWarn = report.projectionDiff && !report.projectionDiff.comparable ? ` Projection note: ${report.projectionDiff.comparabilityWarnings.join("; ")}.` : "";
   out.push(
-    `<sub>breadth compared ${report.base ?? "base"} → ${report.head ?? "head"} by scanning both versions. It maps structure and data flow; dynamic calls and runtime-only behaviour are not visible.${opts.link ? ` [Open the map](${opts.link})` : ""}</sub>`,
+    `<sub>breadth compared ${report.base ?? "base"} → ${report.head ?? "head"} by scanning both versions. It maps structure and data flow; dynamic calls and runtime-only behaviour are not visible.${unc}${compWarn}${opts.link ? ` [Open the map](${opts.link})` : ""}</sub>`,
   );
   return out.filter((l, i, a) => !(l === "" && a[i - 1] === "")).join("\n") + "\n";
 }
@@ -420,7 +426,7 @@ function intentSection(report: ChangeReport): string[] {
 /** Plain text for terminals. */
 export function renderText(report: ChangeReport): string {
   const c = report.counts;
-  const head = `${report.base ?? "base"} → ${report.head ?? "head"}: +${c.functionsAdded} −${c.functionsRemoved} ~${c.functionsChanged} functions, +${c.edgesAdded} −${c.edgesRemoved} connections`;
+  const head = `${report.base ?? "base"} → ${report.head ?? "head"}: +${c.functionsAdded} −${c.functionsRemoved} ~${c.functionsChanged} functions, +${c.edgesAdded} −${c.edgesRemoved} connections${report.uncertainty?.length ? ` [${report.uncertainty.join(", ")}]` : ""}`;
   if (!report.changes.length) return `${head}\nNo behaviour changes.\n`;
   const mark = { high: "!!", medium: " !", low: "  " } as const;
   const extra = new Map((report.intent?.unrequested ?? []).map((u) => [u.change, u.why]));
@@ -429,7 +435,13 @@ export function renderText(report: ChangeReport): string {
   const outside = new Set(report.spec?.outOfScope ?? []);
   for (const c of report.spec?.changes ?? []) lines.push(`Spec change ${c.id}: ${c.title}${c.tasks?.total ? `, tasks ${c.tasks.done}/${c.tasks.total}` : ""}${c.requirements ? `, requirements implemented ${c.requirements.implemented}/${c.requirements.total}` : ""}`, "");
   if (report.spec?.noChange) lines.push("No spec change matches this pull request.", "");
-  lines.push(...report.changes.map((x, i) => `${mark[x.severity]} ${x.text}${extra.has(i) ? `   <- not in the request${extra.get(i) ? `: ${extra.get(i)}` : ""}` : ""}${outside.has(i) ? "   <- outside the spec change" : ""}${x.usedBy?.length ? `   <- used by ${x.usedBy.map((u) => `${u.repo}: ${u.name}`).join(", ")}` : ""}`));
+  lines.push(
+    ...report.changes.map((x, i) => {
+      const ep = [x.provenance ?? "", ...(x.uncertainty ?? [])].filter(Boolean);
+      const tag = ep.length ? ` (${ep.join(", ")})` : "";
+      return `${mark[x.severity]} ${x.text}${tag}${extra.has(i) ? `   <- not in the request${extra.get(i) ? `: ${extra.get(i)}` : ""}` : ""}${outside.has(i) ? "   <- outside the spec change" : ""}${x.usedBy?.length ? `   <- used by ${x.usedBy.map((u) => `${u.repo}: ${u.name}`).join(", ")}` : ""}`;
+    }),
+  );
   if (report.intent?.missing?.length) lines.push("", "Asked for, not visible:", ...report.intent.missing.map((m) => `   ${m}`));
   return lines.join("\n") + "\n";
 }

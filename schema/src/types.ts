@@ -26,6 +26,14 @@ export type Layer = (typeof LAYERS)[number];
 export const EDGE_KINDS = ["call", "data", "network", "event", "read", "write", "deploy", "depends_on"] as const;
 export type EdgeKind = (typeof EDGE_KINDS)[number];
 
+/** Epistemic provenance of an edge or claim: declared (static/config), observed (runtime traces/flows), measured (evaluated evidence). */
+export const PROVENANCE_VALUES = ["declared", "observed", "measured"] as const;
+export type Provenance = (typeof PROVENANCE_VALUES)[number];
+
+/** Honest uncertainty flags surfaced when a graph or query result is incomplete or static-only. */
+export const UNCERTAINTY_FLAGS = ["static-only", "truncated", "ambiguous"] as const;
+export type UncertaintyFlag = (typeof UNCERTAINTY_FLAGS)[number];
+
 export type Status = "ok" | "error" | "unset";
 
 export interface Port {
@@ -85,6 +93,7 @@ export interface FlowEdge {
   loop?: boolean;
   conditional?: boolean;
   count?: number;
+  provenance?: Provenance;
   samples?: Sample[];
   metadata?: Metadata;
   /** Semantic relation from a profile (implements, verifies, supports, ...): never traffic. Kind is depends_on. */
@@ -161,6 +170,9 @@ export interface BehaviorChange {
   kind: string;
   severity: "high" | "medium" | "low";
   text: string;
+  confidence?: "low" | "medium" | "high";
+  provenance?: Provenance;
+  uncertainty?: UncertaintyFlag[];
   /** Nodes to show; the first is the subject. */
   nodes: string[];
   edges?: string[];
@@ -178,6 +190,7 @@ export interface GraphDiffInfo {
   edgesRemoved: string[];
   insightsAdded?: string[];
   insightsResolved?: string[];
+  uncertainty?: UncertaintyFlag[];
   changes: BehaviorChange[];
   /** The change checked against what it was asked to do. */
   intent?: IntentCheck;

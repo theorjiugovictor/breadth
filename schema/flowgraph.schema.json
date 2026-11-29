@@ -112,6 +112,13 @@
             "type": "string"
           }
         },
+        "uncertainty": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/uncertaintyFlag"
+          },
+          "uniqueItems": true
+        },
         "intent": {
           "type": "object",
           "description": "The change checked against what it was asked to do (breadth diff --intent, with an LLM).",
@@ -191,6 +198,19 @@
               },
               "text": {
                 "type": "string"
+              },
+              "confidence": {
+                "enum": ["low", "medium", "high"]
+              },
+              "provenance": {
+                "$ref": "#/$defs/provenance"
+              },
+              "uncertainty": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/uncertaintyFlag"
+                },
+                "uniqueItems": true
               },
               "nodes": {
                 "type": "array",
@@ -604,6 +624,9 @@
           "minimum": 0,
           "description": "Observed frequency (call sites, spans, flows)."
         },
+        "provenance": {
+          "$ref": "#/$defs/provenance"
+        },
         "samples": {
           "type": "array",
           "items": {
@@ -624,6 +647,21 @@
         "ok",
         "error",
         "unset"
+      ]
+    },
+    "provenance": {
+      "description": "Epistemic provenance: declared (static/config), observed (runtime traces/flows), measured (evaluated evidence).",
+      "enum": [
+        "declared",
+        "observed",
+        "measured"
+      ]
+    },
+    "uncertaintyFlag": {
+      "enum": [
+        "static-only",
+        "truncated",
+        "ambiguous"
       ]
     },
     "step": {
