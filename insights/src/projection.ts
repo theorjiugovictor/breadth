@@ -194,7 +194,7 @@ export function createRulePack(opts: InsightOptions = {}): RulePack {
   }
   const thresholds: RuleOptions = {};
   for (const [rule, vals] of Object.entries(opts.thresholds ?? {}).sort(([a], [b]) => compareText(a, b))) {
-    if (!rules.includes(rule)) continue;
+    if (!rules.includes(rule) || !vals) continue;
     const sorted: Record<string, number> = {};
     for (const [k, v] of Object.entries(vals).sort(([a], [b]) => compareText(a, b))) {
       if (typeof v === "number" && Number.isFinite(v)) sorted[k] = v;
