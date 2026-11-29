@@ -25,7 +25,44 @@ export type { Rule, RuleOptions } from "./rule.js";
 export { Ctx } from "./context.js";
 export { sensitiveFields } from "./rules/data-exposure.js";
 export { expectedKinds } from "./rules/contract-drift.js";
-export { describeChanges, diffGraph, withoutRemoved, type ChangeReport } from "./changes.js";
+export { describeChanges, diffGraph, withoutRemoved, type ChangeReport, type DescribeChangesOptions } from "./changes.js";
+export {
+  PROJECTION_SCHEMA,
+  PROJECTION_DIFF_SCHEMA,
+  RULE_PACK_SCHEMA,
+  DEFAULT_PROJECTION_BOUNDS,
+  canonicalJson,
+  sha256Hex,
+  findingKey,
+  createRulePack,
+  buildInsightProjection,
+  diffInsightProjections,
+  type RulePack,
+  type ProjectionBounds,
+  type ProjectionFinding,
+  type ProjectionTruncation,
+  type InsightProjection,
+  type ProjectionDiffEntry,
+  type InsightProjectionDiff,
+  type BuildProjectionOptions,
+} from "./projection.js";
+export {
+  ONTOLOGY_FILE,
+  ONTOLOGY_VERSION,
+  validateOntology,
+  resolveOntologyTargets,
+  resolveTargets,
+  evaluateInvariants,
+  violationsToChanges,
+  searchConcepts,
+  draftOntology,
+  type CertificationStatus,
+  type DomainConcept,
+  type InvariantRule,
+  type CertifiedInvariant,
+  type BreadthOntology,
+  type InvariantViolation,
+} from "./ontology.js";
 export { behaviourUnits, serviceFingerprint, type Unit } from "./units.js";
 export { staleEvidence } from "./rules/evidence-status.js";
 export { checkSpec, type SpecHints } from "./spec.js";

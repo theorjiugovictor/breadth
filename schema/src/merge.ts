@@ -6,6 +6,7 @@ import {
   type FlowGraph,
   type FlowNode,
   type Port,
+  type Provenance,
 } from "./types.js";
 
 export const MAX_SAMPLES_PER_EDGE = 20;
@@ -114,6 +115,14 @@ function mergeNode(a: FlowNode, b: FlowNode): FlowNode {
   return clean(out);
 }
 
+const PROVENANCE_RANK: Record<Provenance, number> = { declared: 0, observed: 1, measured: 2 };
+
+function mergeProvenance(a: Provenance | undefined, b: Provenance | undefined): Provenance | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return PROVENANCE_RANK[b] > PROVENANCE_RANK[a] ? b : a;
+}
+
 function mergeEdge(a: FlowEdge, b: FlowEdge): FlowEdge {
   const out: FlowEdge = { ...a };
   out.protocol ??= b.protocol;
@@ -122,6 +131,7 @@ function mergeEdge(a: FlowEdge, b: FlowEdge): FlowEdge {
   if (b.loop) out.loop = true;
   if (b.conditional) out.conditional = true;
   if (a.count !== undefined || b.count !== undefined) out.count = (a.count ?? 0) + (b.count ?? 0);
+  out.provenance = mergeProvenance(a.provenance, b.provenance);
   const samples = [...(a.samples ?? []), ...(b.samples ?? [])].slice(0, MAX_SAMPLES_PER_EDGE);
   if (samples.length) out.samples = samples;
   if (b.metadata) out.metadata = { ...b.metadata, ...(a.metadata ?? {}) };

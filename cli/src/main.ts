@@ -8,9 +8,21 @@ import { collectors, importOtlp, linkTracesToCode, runCollectors, spansToGraph, 
 import { SpanBuffer, startOtlpServer } from "./otlp.js";
 import { createSource, parseDuration, pullLive, type LiveSource } from "./sources/index.js";
 import { parseTime, recordEvidence } from "./evidence.js";
-import { RULES, checkSpec, runInsights, describeChanges, diffGraph, withoutRemoved, type ChangeReport } from "@breadth/insights";
+import {
+  RULES,
+  ONTOLOGY_FILE,
+  buildInsightProjection,
+  checkSpec,
+  draftOntology,
+  evaluateInvariants,
+  runInsights,
+  describeChanges,
+  diffGraph,
+  withoutRemoved,
+  type ChangeReport,
+} from "@breadth/insights";
 import type { Insight, Severity } from "@breadth/schema";
-import { loadConfig } from "./config.js";
+import { loadConfig, loadOntology } from "./config.js";
 import { createProvider, noneProvider, PRESETS, privacyNotice, resolveSettings, summarizeGraph, type LLMProvider } from "./llm/provider.js";
 import { LiveSession } from "./live.js";
 import { LOCAL_HEADER, serve } from "./serve.js";
@@ -44,7 +56,8 @@ Usage:
   breadth mcp [path] [--port 4321]   MCP server (stdio): the graph as tools for any coding agent
   breadth editor install             editor extension: show unsaved edits live (VS Code, Cursor, Windsurf, Antigravity)
   breadth llm [check]                list LLM providers / test the configured one
-  breadth insights <flowgraph.json> [--json] [--write] [--fail-on warning|critical] [--rules a,b]
+  breadth insights <flowgraph.json> [--json] [--projection] [--write] [--fail-on warning|critical] [--rules a,b]
+  breadth ontology <draft|check> [path] [-o breadth.ontology.json] [--include-drafts] [--fail-on high|medium|low]
   breadth validate <flowgraph.json>
   breadth collectors
 
@@ -838,6 +851,7 @@ async function cmdInsights(args: string[]) {
     allowPositionals: true,
     options: {
       json: { type: "boolean" },
+      projection: { type: "boolean" },
       write: { type: "boolean" },
       "fail-on": { type: "string" },
       rules: { type: "string" },
@@ -850,12 +864,16 @@ async function cmdInsights(args: string[]) {
   }
   const file = positionals[0] ?? "flowgraph.json";
   const graph = readGraph(file);
-  const insights: Insight[] = runInsights(graph, { rules: values.rules?.split(",").map((s) => s.trim()) });
+  const selectedRules = values.rules?.split(",").map((s) => s.trim()).filter(Boolean);
+  const insights: Insight[] = runInsights(graph, { rules: selectedRules });
   if (values.write) {
     graph.insights = insights;
     writeGraph(file, graph);
   }
-  if (values.json) {
+  if (values.projection) {
+    const proj = buildInsightProjection(graph, { rules: selectedRules, insights });
+    process.stdout.write(JSON.stringify(proj, null, 2) + "\n");
+  } else if (values.json) {
     process.stdout.write(JSON.stringify(insights, null, 2) + "\n");
   } else if (!insights.length) {
     process.stdout.write(`${file}: no insights\n`);
@@ -874,6 +892,62 @@ async function cmdInsights(args: string[]) {
     if (!(failOn in SEV_ORDER)) throw new Error("--fail-on must be info, warning or critical");
     if (insights.some((i) => SEV_ORDER[i.severity] >= SEV_ORDER[failOn])) process.exitCode = 1;
   }
+}
+
+async function cmdOntology(args: string[]) {
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: {
+      out: { type: "string", short: "o" },
+      file: { type: "string", short: "f" },
+      "include-drafts": { type: "boolean" },
+      "fail-on": { type: "string" },
+      json: { type: "boolean" },
+      config: { type: "string" },
+    },
+  });
+  const sub = positionals[0];
+  const target = path.resolve(positionals[1] ?? ".");
+  if (sub === "draft") {
+    const config = loadConfig(target, values.config);
+    const graph = await runCollectors(target, config.collectors, { exclude: config.exclude, include: config.include, settings: config.settings, log });
+    const drafted = draftOntology(graph);
+    const outFile = values.out ?? path.join(target, ONTOLOGY_FILE);
+    writeFileSync(outFile, JSON.stringify(drafted, null, 2) + "\n");
+    process.stderr.write(
+      `breadth: wrote draft ontology to ${outFile} (${drafted.concepts.length} concepts, ${drafted.invariants.length} invariants)\n` +
+        `         review and flip "status": "draft" -> "certified" to enforce in breadth diff and MCP.\n`,
+    );
+    return;
+  }
+  if (sub === "check") {
+    const ontology = loadOntology(target, values.file);
+    if (!ontology) throw new Error(`no ${ONTOLOGY_FILE} found in ${target}; run \`breadth ontology draft\` to create one`);
+    const config = loadConfig(target, values.config);
+    const graph = await runCollectors(target, config.collectors, { exclude: config.exclude, include: config.include, settings: config.settings, log });
+    const violations = evaluateInvariants(graph, ontology, { includeDrafts: !!values["include-drafts"] });
+    if (values.json) {
+      process.stdout.write(JSON.stringify(violations, null, 2) + "\n");
+    } else if (!violations.length) {
+      const certified = ontology.invariants.filter((i) => i.status === "certified").length;
+      process.stdout.write(`breadth: all ${certified} certified invariant(s) passed\n`);
+    } else {
+      for (const v of violations) {
+        const meta = [v.provenance, ...v.uncertainty].join(", ");
+        process.stdout.write(`✖ [${v.severity}] ${v.text}${meta ? ` (${meta})` : ""}\n`);
+      }
+    }
+    const failOn = (values["fail-on"] ?? "high") as "high" | "medium" | "low";
+    const rank = { high: 0, medium: 1, low: 2 } as const;
+    if (!(failOn in rank)) throw new Error("--fail-on takes high, medium or low");
+    if (violations.some((v) => rank[v.severity] <= rank[failOn])) process.exitCode = 2;
+    return;
+  }
+  process.stdout.write(
+    `Usage: breadth ontology draft [path] [-o breadth.ontology.json]\n` +
+      `       breadth ontology check [path] [-f file] [--include-drafts] [--fail-on high|medium|low] [--json]\n`,
+  );
 }
 
 function cmdValidate(args: string[]) {
@@ -905,6 +979,8 @@ async function main(argv: string[]) {
       return cmdValidate(rest);
     case "insights":
       return cmdInsights(rest);
+    case "ontology":
+      return cmdOntology(rest);
     case "watch":
       return cmdWatch(rest);
     case "diff":

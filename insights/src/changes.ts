@@ -1,5 +1,17 @@
-import { diffGraphs, type BehaviorChange, type FlowEdge, type FlowGraph, type FlowNode, type GraphDiffInfo, type Insight } from "@breadth/schema";
+import {
+  diffGraphs,
+  type BehaviorChange,
+  type FlowEdge,
+  type FlowGraph,
+  type FlowNode,
+  type GraphDiffInfo,
+  type Insight,
+  type Provenance,
+  type UncertaintyFlag,
+} from "@breadth/schema";
 import { sensitivePorts } from "./rules/infra-posture.js";
+import { buildInsightProjection, diffInsightProjections, type InsightProjectionDiff } from "./projection.js";
+import { evaluateInvariants, violationsToChanges, type BreadthOntology } from "./ontology.js";
 
 /**
  * What changed in behaviour between two versions of a graph, in the words a reviewer
@@ -16,7 +28,7 @@ const SEV = { high: 0, medium: 1, low: 2 } as const;
 /** Module-level values in tests are fixtures, not shared state. */
 const TEST_FILE = /(^|\/)(tests?|__tests__|spec)\/|(\.|_)(test|spec)\.[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.(py|go)$/;
 
-const KIND_ORDER = ["internet-exposed", "public", "destroy", "encryption-off", "iam-broad", "safety-off", "removed-safeguard", "removed-in-use", "datastore-write", "external-call", "loop-io", "signature", "endpoint-removed", "service-removed", "endpoint-added", "service-added", "datastore-added", "external-added"];
+const KIND_ORDER = ["invariant-violation", "internet-exposed", "public", "destroy", "encryption-off", "iam-broad", "safety-off", "removed-safeguard", "removed-in-use", "datastore-write", "external-call", "loop-io", "signature", "endpoint-removed", "service-removed", "endpoint-added", "service-added", "datastore-added", "external-added"];
 const order = (k: string) => {
   const i = KIND_ORDER.indexOf(k);
   return i < 0 ? KIND_ORDER.length : i;
@@ -53,6 +65,13 @@ const SAFETY: Record<string, (was: unknown, now: unknown) => boolean> = {
 const POSTURE_RULES = new Set(["public-data", "unencrypted-storage", "broad-iam"]);
 const fmt = (v: unknown) => (Array.isArray(v) ? v.join(", ") : v === undefined ? "unset" : String(v));
 
+export interface DescribeChangesOptions {
+  base?: string;
+  head?: string;
+  /** Optional certified domain/invariant ontology (`breadth.ontology.json`). */
+  ontology?: BreadthOntology;
+}
+
 export interface ChangeReport extends GraphDiffInfo {
   /** Counts by kind, for a one-line summary. */
   counts: {
@@ -66,15 +85,26 @@ export interface ChangeReport extends GraphDiffInfo {
   };
   insightsAddedFull: Insight[];
   insightsResolvedFull: Insight[];
+  /** Versioned insight projection diff for comparable CI baselines. */
+  projectionDiff?: InsightProjectionDiff;
 }
 
-export function describeChanges(before: FlowGraph, after: FlowGraph, refs: { base?: string; head?: string } = {}): ChangeReport {
+export function describeChanges(before: FlowGraph, after: FlowGraph, refs: DescribeChangesOptions = {}): ChangeReport {
   const d = diffGraphs(before, after);
   const a = new Map(before.nodes.map((n) => [n.id, n]));
   const b = new Map(after.nodes.map((n) => [n.id, n]));
   const node = (id: string) => b.get(id) ?? a.get(id);
   const beforeEdges = new Map(before.edges.map((e) => [e.id, e]));
   const afterEdges = new Map(after.edges.map((e) => [e.id, e]));
+  const runtimePresent =
+    (before.executions?.length ?? 0) > 0 ||
+    (after.executions?.length ?? 0) > 0 ||
+    before.edges.some((e) => e.provenance === "observed" || e.provenance === "measured") ||
+    after.edges.some((e) => e.provenance === "observed" || e.provenance === "measured");
+  const edgeEpistemics = (e: FlowEdge): { provenance: Provenance; uncertainty?: UncertaintyFlag[] } => {
+    const provenance: Provenance = e.provenance ?? ((e.samples?.length ?? 0) > 0 ? "observed" : "declared");
+    return provenance === "declared" ? { provenance, uncertainty: ["static-only"] } : { provenance };
+  };
   const changes: BehaviorChange[] = [];
   const push = (c: BehaviorChange) => changes.push(c);
 
@@ -87,7 +117,7 @@ export function describeChanges(before: FlowGraph, after: FlowGraph, refs: { bas
     const t = label(to, e.to.node);
     const how = e.label && e.label !== t ? ` (${e.label})` : "";
     const verb = added ? "now" : "no longer";
-    const ids = { nodes: [e.from.node, e.to.node], edges: [e.id] };
+    const ids = { nodes: [e.from.node, e.to.node], edges: [e.id], ...edgeEpistemics(e) };
     // Requirements (resilience-v1): what implements and verifies them.
     if (e.relation) {
       if (e.relation === "implements") return push({ kind: "implements", severity: "low", text: `${f} ${added ? "now implements" : "no longer implements"} "${t}"`, ...ids });
@@ -287,16 +317,32 @@ export function describeChanges(before: FlowGraph, after: FlowGraph, refs: { bas
     push({ kind: `insight:${i.rule}`, severity: i.severity === "critical" ? "high" : i.severity === "warning" ? "medium" : "low", text: `new finding: ${i.title}`, nodes: i.nodes, edges: i.edges });
   }
 
+  // Certified invariants (if a breadth.ontology.json is supplied).
+  if (refs.ontology) {
+    for (const v of violationsToChanges(evaluateInvariants(after, refs.ontology))) push(v);
+  }
+
   // De-duplicate (a write can surface as both an edge and a new datastore) and rank.
   const seen = new Set<string>();
   const ranked = changes
     .filter((c) => (seen.has(c.text) ? false : (seen.add(c.text), true)))
     .sort((x, y) => SEV[x.severity] - SEV[y.severity] || order(x.kind) - order(y.kind));
 
+  // Versioned insight projection diff for deterministic CI baselines.
+  const beforeProj = buildInsightProjection(before, { insights: before.insights ?? [] });
+  const afterProj = buildInsightProjection(after, { insights: after.insights ?? [] });
+  const projectionDiff = diffInsightProjections(beforeProj, afterProj);
+
+  const reportUncertainty: UncertaintyFlag[] = [];
+  if (!runtimePresent) reportUncertainty.push("static-only");
+  if (projectionDiff.truncated) reportUncertainty.push("truncated");
+  if (ranked.some((c) => c.uncertainty?.includes("ambiguous"))) reportUncertainty.push("ambiguous");
+
   const fn = (ids: string[], g: Map<string, FlowNode>) => ids.filter((id) => g.get(id)?.kind === "function").length;
   const ep = (ids: string[], g: Map<string, FlowNode>) => ids.filter((id) => g.get(id)?.kind === "network_endpoint").length;
   return {
-    ...refs,
+    base: refs.base,
+    head: refs.head,
     added: d.added,
     removed: d.removed,
     changed: d.changed,
@@ -304,6 +350,7 @@ export function describeChanges(before: FlowGraph, after: FlowGraph, refs: { bas
     edgesRemoved: d.edgesRemoved,
     insightsAdded: d.insightsAdded.map((i) => i.id),
     insightsResolved: d.insightsResolved.map((i) => i.id),
+    ...(reportUncertainty.length ? { uncertainty: reportUncertainty } : {}),
     changes: ranked,
     counts: {
       functionsAdded: fn(d.added, b),
@@ -316,6 +363,7 @@ export function describeChanges(before: FlowGraph, after: FlowGraph, refs: { bas
     },
     insightsAddedFull: d.insightsAdded,
     insightsResolvedFull: d.insightsResolved,
+    projectionDiff,
   };
 }
 
@@ -339,7 +387,7 @@ export function diffGraph(before: FlowGraph, after: FlowGraph, report: ChangeRep
   const edges = after.edges.map((e) => (edgesAdded.has(e.id) ? mark(e, "added") : e));
   const beforeEdges = new Map(before.edges.map((e) => [e.id, e]));
   for (const id of report.edgesRemoved) edges.push(mark(beforeEdges.get(id)!, "removed"));
-  const { counts: _c, insightsAddedFull: _a, insightsResolvedFull: _r, ...info } = report;
+  const { counts: _c, insightsAddedFull: _a, insightsResolvedFull: _r, projectionDiff: _p, ...info } = report;
   return { ...after, nodes, edges, diff: info };
 }
 

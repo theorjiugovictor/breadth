@@ -52,6 +52,9 @@ export function validateGraph(graph: unknown): ValidationResult {
     edgeIds.add(e.id);
     if (!ids.has(e.from.node)) errors.push(`edge "${e.id}" has unknown source node "${e.from.node}"`);
     if (!ids.has(e.to.node)) errors.push(`edge "${e.id}" has unknown target node "${e.to.node}"`);
+    if (e.provenance === "declared" && (e.samples?.length ?? 0) > 0) {
+      errors.push(`edge "${e.id}" has declared provenance but carries runtime samples; use "observed" or "measured"`);
+    }
   }
   for (const x of g.executions ?? []) {
     for (const s of x.steps) {

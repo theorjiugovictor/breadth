@@ -454,7 +454,7 @@ export function spansToGraph(spans: Span[], sourceNames: string[] = []): FlowGra
         if (shape.reverse) [from, to] = [to, from];
         if (from !== to || shape.kind === "call") {
           const id = edgeId(shape.kind, { node: from }, { node: to });
-          const e = edges.get(id) ?? { id, from: { node: from }, to: { node: to }, kind: shape.kind, count: 0, samples: [] };
+          const e = edges.get(id) ?? { id, from: { node: from }, to: { node: to }, kind: shape.kind, count: 0, provenance: "observed", samples: [] };
           e.count = (e.count ?? 0) + 1;
           if (shape.protocol && !e.protocol) e.protocol = shape.protocol;
           if (shape.label && !e.label) e.label = shape.label;

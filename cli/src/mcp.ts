@@ -1,8 +1,9 @@
 import path from "node:path";
 import { createInterface } from "node:readline";
-import type { FlowEdge, FlowGraph, FlowNode, Insight } from "@breadth/schema";
+import type { FlowEdge, FlowGraph, FlowNode, Insight, UncertaintyFlag } from "@breadth/schema";
 import { runCollectors, type CollectorOptions } from "@breadth/collectors";
-import { runInsights } from "@breadth/insights";
+import { evaluateInvariants, runInsights, searchConcepts, type BreadthOntology } from "@breadth/insights";
+import { loadOntology } from "./config.js";
 import { AGENTS } from "./hook.js";
 import { diffRefs } from "./diff.js";
 
@@ -34,6 +35,7 @@ interface Tool {
 
 interface Ctx {
   graph: () => Promise<{ graph: FlowGraph; live: boolean }>;
+  ontology: () => BreadthOntology | undefined;
   report: (summary: string, files: string[]) => Promise<boolean>;
   changes: (base?: string) => Promise<string>;
 }
@@ -63,8 +65,26 @@ function findNodes(g: FlowGraph, q: string, limit = 20): FlowNode[] {
   return scored.sort((a, b) => a[0] - b[0]).slice(0, limit).map(([, n]) => n);
 }
 
+function resolveNodeDetailed(g: FlowGraph, ref: string): { node?: FlowNode; ambiguous: boolean; alternatives: FlowNode[] } {
+  const exact = g.nodes.find((n) => n.id === ref || n.aliases?.includes(ref));
+  if (exact) return { node: exact, ambiguous: false, alternatives: [] };
+  const exactName = g.nodes.filter((n) => n.name === ref);
+  if (exactName.length === 1) return { node: exactName[0], ambiguous: false, alternatives: [] };
+  if (exactName.length > 1) return { node: exactName[0], ambiguous: true, alternatives: exactName.slice(1, 5) };
+  const hits = findNodes(g, ref, 5);
+  return { node: hits[0], ambiguous: hits.length > 1 && hits[0].name.toLowerCase() === hits[1].name.toLowerCase(), alternatives: hits.slice(1, 5) };
+}
+
 function resolveNode(g: FlowGraph, ref: string): FlowNode | undefined {
-  return g.nodes.find((n) => n.id === ref || n.aliases?.includes(ref)) ?? findNodes(g, ref, 1)[0];
+  return resolveNodeDetailed(g, ref).node;
+}
+
+function edgeProvenanceTag(e: FlowEdge): string {
+  return `[${e.provenance ?? ((e.samples?.length ?? 0) > 0 ? "observed" : "declared")}]`;
+}
+
+function formatUncertainty(flags: UncertaintyFlag[]): string {
+  return flags.length ? `Uncertainty: ${[...new Set(flags)].join(", ")}` : "";
 }
 
 /** Edges between nodes, with calls into a node's children counted as calls into the node. */
@@ -192,47 +212,111 @@ const TOOLS: Tool[] = [
   },
   {
     name: "breadth_find",
-    description: "Find functions, classes, files, endpoints, datastores or services by name or path. Returns ids to use with the other breadth tools.",
+    description: "Find functions, classes, files, endpoints, datastores, services, or certified business concepts (from breadth.ontology.json) by name, alias, or path. Returns ids to use with the other breadth tools.",
     inputSchema: schema({ query: { type: "string" }, limit: { type: "number", description: "Default 20." } }, ["query"]),
     async run(args, ctx) {
       const { graph } = await ctx.graph();
-      const hits = findNodes(graph, String(args.query ?? ""), Number(args.limit ?? 20));
-      return hits.length ? hits.map(line).join("\n") : "No matches.";
+      const q = String(args.query ?? "");
+      const hits = findNodes(graph, q, Number(args.limit ?? 20));
+      const ont = ctx.ontology();
+      const concepts = ont ? searchConcepts(ont, q) : [];
+      const out: string[] = [];
+      if (concepts.length) {
+        out.push("Concepts (breadth.ontology.json):");
+        for (const c of concepts.slice(0, 10)) {
+          out.push(`- [${c.status}] ${c.name} (${c.id}): ${c.description} -> ${c.nodes.join(", ")}`);
+        }
+        if (hits.length) out.push("");
+      }
+      if (hits.length) out.push(...hits.map(line));
+      return out.length ? out.join("\n") : "No matches.";
+    },
+  },
+  {
+    name: "breadth_ontology",
+    description: "List certified domain concepts and architectural invariants from breadth.ontology.json, and check whether any certified invariants are currently violated. Call before editing critical flows.",
+    inputSchema: schema({
+      query: { type: "string", description: "Optional business keyword to filter concepts." },
+      includeDrafts: { type: "boolean", description: "Include uncertified draft invariants in evaluation." },
+    }),
+    async run(args, ctx) {
+      const ont = ctx.ontology();
+      if (!ont) return "No breadth.ontology.json found in this repository. Run `breadth ontology draft` to scaffold one.";
+      const { graph } = await ctx.graph();
+      const concepts = searchConcepts(ont, String(args.query ?? ""));
+      const violations = evaluateInvariants(graph, ont, { includeDrafts: Boolean(args.includeDrafts) });
+      const out: string[] = [
+        `Ontology: ${ont.concepts.length} concept(s), ${ont.invariants.filter((i) => i.status === "certified").length} certified / ${ont.invariants.length} total invariant(s).`,
+      ];
+      if (concepts.length) {
+        out.push("", "Concepts:");
+        for (const c of concepts.slice(0, 25)) {
+          out.push(`- [${c.status}] ${c.name} (${c.id}): ${c.description} -> ${c.nodes.join(", ")}`);
+        }
+      }
+      if (ont.invariants.length) {
+        out.push("", "Invariants:");
+        for (const inv of ont.invariants.slice(0, 25)) {
+          out.push(`- [${inv.status}/${inv.severity}] ${inv.name} (${inv.id}): ${inv.description}`);
+        }
+      }
+      if (violations.length) {
+        out.push("", `Violations (${violations.length}):`);
+        for (const v of violations) {
+          const tags = [v.provenance, ...v.uncertainty].filter(Boolean).join(", ");
+          out.push(`- [${v.severity}] ${v.text}${tags ? ` (${tags})` : ""}`);
+        }
+      } else {
+        out.push("", "All evaluated invariants pass.");
+      }
+      return out.join("\n");
     },
   },
   {
     name: "breadth_node",
-    description: "Everything breadth knows about one node: where it lives, inputs and outputs, what calls it, what it calls, data it reads or writes, and insights about it. Accepts an id or a name.",
+    description: "Everything breadth knows about one node: where it lives, inputs and outputs, what calls it, what it calls (with declared/observed/measured provenance), data it reads or writes, and insights about it. Accepts an id or a name.",
     inputSchema: schema({ node: { type: "string", description: "Node id or name." } }, ["node"]),
     async run(args, ctx) {
       const { graph: g } = await ctx.graph();
-      const n = resolveNode(g, String(args.node ?? ""));
+      const res = resolveNodeDetailed(g, String(args.node ?? ""));
+      const n = res.node;
       if (!n) return "Unknown node. Use breadth_find first.";
       const byId = new Map(g.nodes.map((x) => [x.id, x]));
       const { incoming, outgoing } = edgeIndex(g);
+      const inc = incoming.get(n.id) ?? [];
+      const outEdges = outgoing.get(n.id) ?? [];
       const chain: string[] = [];
       for (let p = n.parent; p && byId.has(p) && chain.length < 10; p = byId.get(p)!.parent) chain.unshift(byId.get(p)!.name);
-      const rel = (edges: FlowEdge[] | undefined, side: "from" | "to") =>
-        (edges ?? []).slice(0, 40).map((e) => {
+      const rel = (edges: FlowEdge[], side: "from" | "to") =>
+        edges.slice(0, 40).map((e) => {
           const other = byId.get(e[side].node);
-          return `- ${e.kind}${e.label ? ` ${e.label}` : ""} ${side === "from" ? "from" : "to"} ${other ? `${other.name}${where(other)}  [${other.id}]` : e[side].node}`;
+          return `- ${e.kind}${e.label ? ` ${e.label}` : ""} ${edgeProvenanceTag(e)} ${side === "from" ? "from" : "to"} ${other ? `${other.name}${where(other)}  [${other.id}]` : e[side].node}`;
         });
       const ports = (p?: { name: string; type?: string }[]) => (p?.length ? p.map((x) => `${x.name}${x.type ? `: ${x.type}` : ""}`).join(", ") : "none");
       const children = g.nodes.filter((x) => x.parent === n.id);
       const insights = (g.insights ?? []).filter((i) => i.nodes.includes(n.id));
+      const allEdges = [...inc, ...outEdges];
+      const flags: UncertaintyFlag[] = [];
+      if (allEdges.length > 0 && !allEdges.some((e) => e.provenance === "observed" || e.provenance === "measured" || (e.samples?.length ?? 0) > 0)) {
+        flags.push("static-only");
+      }
+      if (inc.length > 40 || outEdges.length > 40) flags.push("truncated");
+      if (res.ambiguous) flags.push("ambiguous");
       return [
         line(n).slice(2),
+        res.ambiguous ? `Note: ambiguous name — also matched ${res.alternatives.map((a) => `${a.name} [${a.id}]`).join(", ")}` : "",
         chain.length ? `Inside: ${chain.join(" › ")}` : "",
         n.description ? `Description: ${n.description}` : "",
         `Inputs: ${ports(n.inputs)}`,
         `Outputs: ${ports(n.outputs)}`,
         children.length ? `Contains ${children.length}: ${children.slice(0, 30).map((c) => c.name).join(", ")}` : "",
         "",
-        `Incoming (${incoming.get(n.id)?.length ?? 0}):`,
-        ...rel(incoming.get(n.id), "from"),
-        `Outgoing (${outgoing.get(n.id)?.length ?? 0}):`,
-        ...rel(outgoing.get(n.id), "to"),
+        `Incoming (${inc.length}${inc.length > 40 ? ", showing 40" : ""}):`,
+        ...rel(inc, "from"),
+        `Outgoing (${outEdges.length}${outEdges.length > 40 ? ", showing 40" : ""}):`,
+        ...rel(outEdges, "to"),
         insights.length ? `\nInsights:\n${insights.map((i) => insightLine(i, byId)).join("\n")}` : "",
+        flags.length ? `\n${formatUncertainty(flags)}` : "",
       ]
         .filter((x) => x !== "")
         .join("\n");
@@ -241,36 +325,56 @@ const TOOLS: Tool[] = [
   {
     name: "breadth_impact",
     description:
-      "What could break if this node changes: everything that calls it or reads its data, directly or through other nodes (up to `depth` hops), plus the endpoints and services those belong to. Use before changing a function's signature or behaviour.",
+      "What could break if this node changes: everything that calls it or reads its data, directly or through other nodes (up to `depth` hops), plus the endpoints and services those belong to, with explicit provenance and uncertainty flags. Use before changing a function's signature or behaviour.",
     inputSchema: schema({ node: { type: "string" }, depth: { type: "number", description: "Hops to follow, default 3, max 6." } }, ["node"]),
     async run(args, ctx) {
       const { graph: g } = await ctx.graph();
-      const n = resolveNode(g, String(args.node ?? ""));
+      const res = resolveNodeDetailed(g, String(args.node ?? ""));
+      const n = res.node;
       if (!n) return "Unknown node. Use breadth_find first.";
       const byId = new Map(g.nodes.map((x) => [x.id, x]));
       const { incoming } = edgeIndex(g);
       const depth = Math.min(6, Math.max(1, Number(args.depth ?? 3)));
       const seen = new Map<string, number>([[n.id, 0]]);
+      const traversedEdges: FlowEdge[] = [];
       let frontier = [n.id];
+      let hitDepthBound = false;
       for (let d = 1; d <= depth && frontier.length; d++) {
         const next: string[] = [];
         for (const id of frontier)
           for (const e of incoming.get(id) ?? [])
             if (["call", "data", "read", "event", "network"].includes(e.kind) && !seen.has(e.from.node)) {
               seen.set(e.from.node, d);
+              traversedEdges.push(e);
               next.push(e.from.node);
             }
         frontier = next;
       }
+      if (frontier.length) {
+        hitDepthBound = frontier.some((id) =>
+          (incoming.get(id) ?? []).some((e) => ["call", "data", "read", "event", "network"].includes(e.kind) && !seen.has(e.from.node)),
+        );
+      }
       seen.delete(n.id);
-      if (!seen.size) return `Nothing in the graph depends on ${n.name}. (Dynamic calls and code outside the scanned folder are not visible.)`;
+      const flags: UncertaintyFlag[] = [];
+      const observedCount = traversedEdges.filter((e) => e.provenance === "observed" || e.provenance === "measured" || (e.samples?.length ?? 0) > 0).length;
+      if (observedCount === 0) flags.push("static-only");
+      if (hitDepthBound || seen.size > 80) flags.push("truncated");
+      if (res.ambiguous) flags.push("ambiguous");
+      if (!seen.size) {
+        return `Nothing in the graph depends on ${n.name}. (Dynamic calls and code outside the scanned folder are not visible.)\n${formatUncertainty(flags)}`;
+      }
       const rows = [...seen].sort((a, b) => a[1] - b[1]).slice(0, 80);
       const entry = rows.filter(([id]) => byId.get(id)?.kind === "network_endpoint" || byId.get(id)?.kind === "service");
       return [
-        `${seen.size} node(s) depend on ${n.name}:`,
+        `${seen.size} node(s) depend on ${n.name} (${observedCount} observed, ${traversedEdges.length - observedCount} declared edges):`,
+        res.ambiguous ? `Note: ambiguous name — also matched ${res.alternatives.map((a) => `${a.name} [${a.id}]`).join(", ")}` : "",
         ...rows.map(([id, d]) => (byId.get(id) ? `${"  ".repeat(d - 1)}${line(byId.get(id)!)}` : `- ${id}`)),
         entry.length ? `\nReachable from: ${entry.map(([id]) => byId.get(id)!.name).join(", ")}` : "",
-      ].join("\n");
+        flags.length ? `\n${formatUncertainty(flags)}` : "",
+      ]
+        .filter((x) => x !== "")
+        .join("\n");
     },
   },
   {
@@ -323,12 +427,28 @@ export async function runMcp(opts: McpOptions): Promise<void> {
   let local: { graph: FlowGraph; at: number } | undefined;
 
   const ctx: Ctx = {
+    ontology() {
+      return loadOntology(opts.root);
+    },
     async changes(base) {
-      const { report } = await diffRefs({ target: opts.root, base, collectorOptions: { ...opts.collectorOptions, log: undefined } });
+      const { report } = await diffRefs({
+        target: opts.root,
+        base,
+        collectorOptions: { ...opts.collectorOptions, log: undefined },
+        ontology: loadOntology(opts.root),
+      });
       const c = report.counts;
-      const head = `Compared ${report.base} with the working tree: +${c.functionsAdded} −${c.functionsRemoved} ~${c.functionsChanged} functions, +${c.edgesAdded} −${c.edgesRemoved} connections.`;
+      const unc = report.uncertainty?.length ? ` [${report.uncertainty.join(", ")}]` : "";
+      const head = `Compared ${report.base} with the working tree: +${c.functionsAdded} −${c.functionsRemoved} ~${c.functionsChanged} functions, +${c.edgesAdded} −${c.edgesRemoved} connections.${unc}`;
       if (!report.changes.length) return `${head}\nNo behaviour changes (same calls, data access and endpoints).`;
-      return [head, "", ...report.changes.map((x) => `- [${x.severity}] ${x.text}`)].join("\n");
+      return [
+        head,
+        "",
+        ...report.changes.map((x) => {
+          const tags = [x.provenance ?? "", ...(x.uncertainty ?? [])].filter(Boolean);
+          return `- [${x.severity}] ${x.text}${tags.length ? ` (${tags.join(", ")})` : ""}`;
+        }),
+      ].join("\n");
     },
     async graph() {
       // Prefer the live session (always current); otherwise scan here, cached for a few seconds.

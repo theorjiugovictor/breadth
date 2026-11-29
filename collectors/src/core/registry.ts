@@ -43,10 +43,15 @@ export async function runCollectors(target: string, names: string[] | undefined,
     }
     if (!selected.length) throw new Error(`no collector recognised ${target}; try --collector code`);
   }
+  const OBSERVED_COLLECTORS = new Set(["otel", "netflow"]);
   const graphs: FlowGraph[] = [];
   for (const c of selected) {
     const start = Date.now();
     const g = await c.collect(target, options);
+    const defaultProvenance = OBSERVED_COLLECTORS.has(c.name) ? "observed" : "declared";
+    for (const e of g.edges) {
+      if (!e.provenance) e.provenance = (e.samples?.length ?? 0) > 0 ? "observed" : defaultProvenance;
+    }
     assertValidGraph(g, `output of collector "${c.name}"`);
     options.log?.info(`${c.name}: ${g.nodes.length} nodes, ${g.edges.length} edges (${Date.now() - start} ms)`);
     graphs.push(g);
