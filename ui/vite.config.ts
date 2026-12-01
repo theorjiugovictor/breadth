@@ -14,7 +14,7 @@ export default defineConfig(({ mode }) => ({
     rollupOptions: {
       output: {
         manualChunks: {
-          graph: ["elkjs", "@xyflow/react"],
+          elk: ["elkjs"],
         },
       },
     },

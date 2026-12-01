@@ -12,7 +12,7 @@ import { TopBar, Logo } from "./components/TopBar";
 import { SidePanel, type Tab } from "./components/SidePanel";
 import { TracePlayer } from "./components/TracePlayer";
 import { Legend } from "./components/Legend";
-import { loadDemo, loadInitial, parseGraph, type DemoEntry, type Loaded } from "./data";
+import { IS_PAGES, loadDemo, loadInitial, parseGraph, type DemoEntry, type Loaded } from "./data";
 import { RepoForm, RepoScan } from "./scan/RepoScan";
 import { fetchInfo, useLive, type LiveState, type ServerInfo } from "./live";
 
@@ -493,6 +493,7 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
 
   // Load any saved TargetPlan from the local breadth server on mount.
   useEffect(() => {
+    if (IS_PAGES) return;
     fetch("/api/plan")
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { plan?: TargetPlan | null } | null) => {
