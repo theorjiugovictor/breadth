@@ -1,9 +1,23 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+
+/** elkjs references Node's `web-worker` package; alias it to browser globalThis.Worker so no bare import leaks into the bundle. */
+function browserWebWorkerShim(): Plugin {
+  const virtualId = "\0virtual:web-worker";
+  return {
+    name: "browser-web-worker-shim",
+    resolveId(id) {
+      if (id === "web-worker") return virtualId;
+    },
+    load(id) {
+      if (id === virtualId) return "export default globalThis.Worker;";
+    },
+  };
+}
 
 // `--mode pages` builds the hosted demo (GitHub Pages) into ../site-dist/app.
 export default defineConfig(({ mode }) => ({
-  plugins: [react()],
+  plugins: [browserWebWorkerShim(), react()],
   base: "./",
   // the in-browser repo scanner runs in a module worker (tree-sitter loads lazily)
   worker: { format: "es" },
