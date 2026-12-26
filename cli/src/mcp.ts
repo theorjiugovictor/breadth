@@ -237,7 +237,7 @@ const TOOLS: Tool[] = [
   {
     name: "breadth_target_plan",
     description:
-      "Read the developer's active Architect Mode target plan (ghost components, target edges, and pinned invariants) and compute the live Eigenvalue convergence score against the actual codebase. Call this to implement visual architecture edits and verify convergence reaches 100%.",
+      "Read the developer's active Architect Mode target plan (ghost components, target edges, and pinned invariants) and report plan completion: the percentage of plan items that exist in the actual codebase, what remains, and any invariant violations. Call this to implement visual architecture edits and verify plan completion reaches 100%.",
     inputSchema: schema({}),
     async run(_args, ctx) {
       const plan = await ctx.targetPlan();
@@ -537,7 +537,7 @@ export async function runMcp(opts: McpOptions): Promise<void> {
           capabilities: { tools: {} },
           serverInfo: { name: "breadth", version: opts.version },
           instructions:
-            "breadth maps this codebase as a graph. At the start of each task call breadth_report_task with a one-line summary so the developer can follow your work on the live canvas. If the developer staged visual changes in Architect 3D mode, call breadth_target_plan to inspect the target architecture and check convergence as you build. Use breadth_impact and breadth_ontology before changing critical code, and call breadth_changes before finishing.",
+            "breadth maps this codebase as a graph. At the start of each task call breadth_report_task with a one-line summary so the developer can follow your work on the live canvas. If the developer staged visual changes in Architect 3D mode, call breadth_target_plan to inspect the target architecture and check plan completion as you build. Use breadth_impact and breadth_ontology before changing critical code, and call breadth_changes before finishing.",
         });
       }
       case "ping":

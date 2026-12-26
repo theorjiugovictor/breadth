@@ -18,7 +18,7 @@ function baseGraph(withCache = false): FlowGraph {
   return { version: SCHEMA_VERSION, nodes, edges };
 }
 
-describe("Architect TargetPlan & Eigenvalue convergence", () => {
+describe("Architect TargetPlan and plan completion", () => {
   it("applies ghost nodes and edges without mutating base graph", () => {
     const g = baseGraph(false);
     const plan = emptyTargetPlan("Add Redis cache");
@@ -32,7 +32,7 @@ describe("Architect TargetPlan & Eigenvalue convergence", () => {
     expect(preview.edges.find((e) => e.id === "ghost:e1")?.metadata?.proposed).toBe("added");
   });
 
-  it("tracks convergence from 0% to 100% once agent implements the target shape", () => {
+  it("tracks plan completion from 0% to 100% once agent implements the target shape", () => {
     const plan = emptyTargetPlan("Add Redis cache");
     plan.addNodes.push({ id: "ghost:redis", name: "redis-cache", kind: "datastore", layer: "runtime" });
     plan.addEdges.push({ id: "ghost:e1", from: "fn:get_order", to: "ghost:redis", kind: "call", label: "GET cache" });
@@ -51,6 +51,6 @@ describe("Architect TargetPlan & Eigenvalue convergence", () => {
 
     const brief = renderAgentBrief(plan, before);
     expect(brief).toContain("Target Architecture Plan: Add Redis cache");
-    expect(brief).toContain("Convergence: 0%");
+    expect(brief).toContain("Plan completion: 0%");
   });
 });

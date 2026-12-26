@@ -61,7 +61,7 @@ export function ArchitectDock({
 
   return (
     <>
-      {/* Top-right Eigenvalue Convergence HUD */}
+      {/* Top-right plan completion HUD */}
       <aside
         style={{
           position: "absolute",
@@ -90,11 +90,11 @@ export function ArchitectDock({
               color: convergence.converged && totalTargets > 0 ? "#34d399" : "#38bdf8",
             }}
           >
-            {totalTargets === 0 && plan.invariants.length === 0 ? "Ready" : `${convergence.score}% converged`}
+            {totalTargets === 0 && plan.invariants.length === 0 ? "Ready" : `${convergence.score}% complete`}
           </span>
         </div>
 
-        {/* Eigenvalue progress bar */}
+        {/* Plan completion bar */}
         <div style={{ height: 5, borderRadius: 99, background: "rgba(148, 163, 184, 0.2)", overflow: "hidden", marginBottom: 10 }}>
           <div
             style={{
