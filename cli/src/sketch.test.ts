@@ -46,7 +46,7 @@ describe("shared sketch", () => {
     const published = vi.spyOn(live, "publish");
     const llm = { name: "test:model", remote: false, complete: async () => '{"add":[{"name":"refund-events","kind":"queue"}],"wire":[{"from":"refund","to":"refund-events"}],"questions":["Partial refunds?"]}' };
     const port = 45000 + Math.floor(Math.random() * 9000);
-    const url = (await serve({ live, port, host: "127.0.0.1", open: false, llm })).replace(/\/$/, "");
+    const url = (await serve({ live, port, host: "127.0.0.1", open: false, llm, uiDir: dir })).replace(/\/$/, "");
     const p = new URL(url).port;
     const post = (route: string, body: object, headers: object = { "x-breadth": "1" }) => fetch(url + route, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
     try {

@@ -39,6 +39,8 @@ export interface ServeOptions {
   host: string;
   open: boolean;
   llm?: LLMProvider;
+  /** The built UI (default: found next to the CLI). */
+  uiDir?: string;
 }
 
 /**
@@ -66,7 +68,7 @@ async function readBody(req: IncomingMessage, limit = 256_000): Promise<string> 
 
 /** Serve the UI and the graph on localhost only. */
 export async function serve(opts: ServeOptions): Promise<string> {
-  const uiDir = findUiDir();
+  const uiDir = opts.uiDir ?? findUiDir();
   const graphPath = opts.graphFile ? path.resolve(opts.graphFile) : undefined;
   if (graphPath && !existsSync(graphPath)) throw new Error(`graph file not found: ${opts.graphFile}`);
   const llm = opts.llm ?? noneProvider;
