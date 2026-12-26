@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { EDGE_KINDS, LAYERS, type FlowGraph, type Insight, type Severity } from "@breadth/schema";
-import { applyTargetPlan, checkConvergence, emptyTargetPlan, isPlanEmpty, renderAgentBrief, RULES, runInsights, withoutRemoved, type ProposedNode, type TargetPlan } from "@breadth/insights";
+import { applySketch, applyTargetPlan, checkConvergence, renderAgentBrief, RULES, runInsights, withoutRemoved, type InvariantRule, type SketchEdit, type TargetPlan } from "@breadth/insights";
+import { useSketch } from "./plan";
 import { ancestors, buildIndex, commonAncestor, defaultFocus, ROOT } from "./graph/model";
 import { computeView, MORE_ID, type Filters } from "./graph/view";
 import { Canvas, type InsightHighlight, type TraceOverlay } from "./components/Canvas";
@@ -215,14 +216,16 @@ interface WorkspaceProps {
 
 function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, onTheme, onOpenFile, onDemo }: WorkspaceProps) {
   const [showNotice, setShowNotice] = useState(!!notice);
-  const [targetPlan, setTargetPlan] = useState<TargetPlan>(() => emptyTargetPlan());
+  const sketch = useSketch(live?.plan);
+  const targetPlan = sketch.plan;
+  const [drafting, setDrafting] = useState(false);
   const [archTool, setArchTool] = useState<ArchitectTool>("select");
   const [wireFrom, setWireFrom] = useState<string>();
   const [autoRotate, setAutoRotate] = useState(true);
-  const [syncStatus, setSyncStatus] = useState<string>();
-  const effectiveGraph = useMemo(() => (isPlanEmpty(targetPlan) ? graph : applyTargetPlan(graph, targetPlan)), [graph, targetPlan]);
+  const [syncStatus, setSyncStatus] = useState<{ text: string; bad?: boolean }>();
+  const [focus, setFocus] = useState(() => defaultFocus(buildIndex(graph)));
+  const effectiveGraph = useMemo(() => (sketch.empty ? graph : applyTargetPlan(graph, targetPlan, focus)), [graph, targetPlan, sketch.empty, focus]);
   const index = useMemo(() => buildIndex(effectiveGraph), [effectiveGraph]);
-  const [focus, setFocus] = useState(() => defaultFocus(index));
   const [selected, setSelected] = useState<string>();
   const [centerOn, setCenterOn] = useState<string>();
   const [filters, setFilters] = useState<Filters>({ layers: new Set(LAYERS), edgeKinds: new Set(EDGE_KINDS) });
@@ -465,7 +468,7 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
   // Keyboard: Esc closes the panel, Backspace goes up a level, arrows step through a trace.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === "INPUT" || (e.target as HTMLElement)?.tagName === "SELECT") return;
+      if (["INPUT", "SELECT", "TEXTAREA"].includes((e.target as HTMLElement)?.tagName)) return;
       if (e.key === "Escape") {
         setSelected(undefined);
         setActiveInsight(undefined);
@@ -491,91 +494,86 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
   const selectedReal = selected && index.nodes.has(selected) ? selected : undefined;
   const convergence = useMemo(() => checkConvergence(graph, targetPlan), [graph, targetPlan]);
 
-  // Load any saved TargetPlan from the local breadth server on mount.
-  useEffect(() => {
-    if (IS_PAGES) return;
-    fetch("/api/plan")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { plan?: TargetPlan | null } | null) => {
-        if (data?.plan) setTargetPlan(data.plan);
-      })
-      .catch(() => {
-        /* static pages mode */
+  /** Edit the sketch with the same rules the agent's edits go through; what cannot be done is shown. */
+  const draw = useCallback(
+    (e: SketchEdit) => {
+      let problems: string[] = [];
+      sketch.edit((p) => {
+        const r = applySketch(p, graph, e, "human");
+        problems = r.problems;
+        return r.plan;
       });
-  }, []);
+      setSyncStatus(problems.length ? { text: problems.join(". "), bad: true } : undefined);
+    },
+    [graph, sketch.edit],
+  );
 
   const handleArchNodeAction = useCallback(
     (id: string) => {
+      if (id === MORE_ID) return;
+      const staged = targetPlan.addNodes.some((n) => n.id === id);
       if (archTool === "remove") {
-        setTargetPlan((p) => ({
-          ...p,
-          removeNodes: p.removeNodes.includes(id) ? p.removeNodes.filter((x) => x !== id) : [...p.removeNodes, id],
-        }));
+        draw(staged || targetPlan.removeNodes.includes(id) ? { drop: [id] } : { remove: [id] });
         return;
       }
-      if (archTool === "wire" || archTool === "invariant") {
-        if (!wireFrom) {
-          setWireFrom(id);
-          return;
-        }
-        if (wireFrom === id) {
-          setWireFrom(undefined);
-          return;
-        }
-        const fromName = index.nodes.get(wireFrom)?.name ?? wireFrom;
-        const toName = index.nodes.get(id)?.name ?? id;
-        if (archTool === "wire") {
-          setTargetPlan((p) => ({
-            ...p,
-            addEdges: [
-              ...p.addEdges,
-              { id: `ghost:edge:${Date.now().toString(36)}`, from: wireFrom, to: id, kind: "call", label: `${fromName} → ${toName}` },
-            ],
-          }));
-        } else {
-          setTargetPlan((p) => ({
-            ...p,
-            invariants: [
-              ...p.invariants,
-              {
-                id: `inv:arch-${Date.now().toString(36)}`,
-                name: `${fromName} must traverse ${toName}`,
-                description: `Pinned in Architect 3D: ${fromName} must reach ${toName}`,
-                severity: "high",
-                rule: { type: "must_traverse", from: wireFrom, through: id },
-                status: "certified",
-              },
-            ],
-          }));
-        }
-        setWireFrom(undefined);
+      if (archTool === "select") return;
+      if (!wireFrom || wireFrom === id) {
+        setWireFrom(wireFrom ? undefined : id);
+        return;
       }
+      if (archTool === "wire") draw({ wire: [{ from: wireFrom, to: id }] });
+      else {
+        const rule: InvariantRule = archTool === "guard" ? { type: "must_be_guarded", target: wireFrom, by: id } : { type: "must_traverse", from: wireFrom, through: id };
+        draw({ rules: [{ rule }] });
+      }
+      setWireFrom(undefined);
     },
-    [archTool, wireFrom, index],
+    [archTool, wireFrom, targetPlan, draw],
   );
 
-  const syncPlanToAgent = useCallback(async () => {
-    const brief = renderAgentBrief(targetPlan, convergence);
+  const copy = async (text: string) => {
     try {
-      await navigator.clipboard?.writeText(brief);
+      await navigator.clipboard.writeText(text);
+      return true;
     } catch {
-      /* clipboard blocked */
+      return false;
     }
+  };
+
+  const approve = async () => {
+    sketch.edit((p) => p, "approved");
+    const saved = await sketch.flush();
+    const copied = await copy(renderAgentBrief({ ...targetPlan, status: "approved" }, convergence));
+    setSyncStatus(
+      saved
+        ? { text: `Approved. Tell your agent: "Build the approved breadth plan"${copied ? " (the brief is on your clipboard too)" : ""}.` }
+        : { text: copied ? "Copied the brief. Paste it to your agent." : "Could not save or copy the plan.", bad: !copied },
+    );
+  };
+
+  const draftWithAi = async () => {
+    const request = targetPlan.intent?.trim();
+    if (!request) return setSyncStatus({ text: "Say what you want to change first.", bad: true });
+    if (!llm) {
+      await sketch.flush();
+      const ok = await copy(`Help me plan this change on the breadth sketch before writing any code. Read the sketch with breadth_target_plan, draw your proposal with breadth_sketch, and ask me what you need to know.\n\nWhat I want: ${request}`);
+      return setSyncStatus(ok ? { text: "Prompt copied. Paste it to your coding agent and its proposal appears here." } : { text: "Ask your coding agent to plan this with breadth_sketch." });
+    }
+    setDrafting(true);
+    setSyncStatus(undefined);
     try {
-      const res = await fetch("/api/plan", {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-breadth": "1" },
-        body: JSON.stringify(targetPlan),
-      });
-      if (res.ok) {
-        setSyncStatus("Synced to MCP (breadth_target_plan) & copied brief");
-        return;
-      }
-    } catch {
-      /* static demo mode */
+      await sketch.flush();
+      const res = await fetch("/api/plan/draft", { method: "POST", headers: { "content-type": "application/json", "x-breadth": "1" }, body: JSON.stringify({ request }) });
+      const d = (await res.json()) as { plan?: TargetPlan; applied?: string[]; problems?: string[]; error?: string };
+      if (!res.ok) throw new Error(d.error ?? "the model did not answer");
+      if (d.plan) sketch.receive(d.plan);
+      setSyncStatus({ text: `${d.applied?.length ? `${llm.name} suggested ${d.applied.length} change${d.applied.length === 1 ? "" : "s"}. Keep or remove each one.` : "Nothing to add."}${d.problems?.length ? ` Left out: ${d.problems.join(". ")}` : ""}` });
+    } catch (e) {
+      setSyncStatus({ text: (e as Error).message, bad: true });
+    } finally {
+      setDrafting(false);
     }
-    setSyncStatus("Copied agent brief to clipboard");
-  }, [targetPlan, convergence]);
+  };
 
   return (
     <div className={`app${sideOpen ? "" : " no-side"}${graph.diff ? " diff-mode" : ""}`}>
@@ -642,26 +640,20 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
                 setWireFrom(undefined);
               }}
               onToggleRotate={() => setAutoRotate((r) => !r)}
-              onAddNode={(n: ProposedNode) => setTargetPlan((p) => ({ ...p, addNodes: [...p.addNodes, n] }))}
-              onRemoveItem={(kind, id) =>
-                setTargetPlan((p) => ({
-                  ...p,
-                  addNodes: kind === "addNode" ? p.addNodes.filter((x) => x.id !== id) : p.addNodes,
-                  addEdges: kind === "addEdge" ? p.addEdges.filter((x) => x.id !== id) : p.addEdges,
-                  removeNodes: kind === "removeNode" ? p.removeNodes.filter((x) => x !== id) : p.removeNodes,
-                  invariants: kind === "invariant" ? p.invariants.filter((x) => x.id !== id) : p.invariants,
-                }))
-              }
-              onSync={syncPlanToAgent}
-              onCopyBrief={() => {
-                navigator.clipboard?.writeText(renderAgentBrief(targetPlan, convergence)).catch(() => {});
-                setSyncStatus("Copied agent brief to clipboard");
-              }}
+              saveState={sketch.saveState}
+              llmName={llm?.name}
+              drafting={drafting}
+              nameOf={(id) => index.nodes.get(id)?.name ?? id}
+              onDraw={draw}
+              onIntent={(intent) => sketch.edit((p) => ({ ...p, intent }))}
+              onAnswer={(id, answer) => sketch.edit((p) => ({ ...p, questions: p.questions?.map((q) => (q.id === id ? { ...q, answer } : q)) }))}
+              onDraft={draftWithAi}
+              onApprove={approve}
+              onCopyBrief={async () => setSyncStatus((await copy(renderAgentBrief(targetPlan, convergence))) ? { text: "Copied the brief." } : { text: "The browser blocked the clipboard.", bad: true })}
               onReset={() => {
-                setTargetPlan(emptyTargetPlan());
+                sketch.clear();
                 setWireFrom(undefined);
                 setSyncStatus(undefined);
-                fetch("/api/plan", { method: "DELETE", headers: { "x-breadth": "1" } }).catch(() => {});
               }}
             />
           </>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { TargetPlan } from "@breadth/insights";
 import { IS_PAGES, parseGraph, type Loaded } from "./data";
 
 /** What `breadth serve` / `breadth watch` report at /api/info. */
@@ -55,6 +56,8 @@ export interface LiveState {
   change?: GraphChange;
   agent?: AgentStatus;
   target?: string;
+  /** The shared sketch as last saved by anyone (null = cleared); undefined until something is saved. */
+  plan?: { value: TargetPlan | null };
 }
 
 /** The local server's capabilities; undefined on static hosting or when no server answers. */
@@ -125,6 +128,10 @@ export function useLive(enabled: boolean, onGraph: (loaded: Loaded) => void): Li
     es.addEventListener("agent", (e) => {
       const agent = JSON.parse((e as MessageEvent).data) as AgentStatus;
       setState((s) => ({ ...s, agent }));
+    });
+    es.addEventListener("plan", (e) => {
+      const d = JSON.parse((e as MessageEvent).data) as { plan: TargetPlan | null };
+      setState((s) => ({ ...s, plan: { value: d.plan } }));
     });
     return () => {
       closed = true;

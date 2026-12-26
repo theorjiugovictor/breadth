@@ -1,11 +1,12 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { FlowEdge, FlowGraph, FlowNode, Insight, UncertaintyFlag } from "@breadth/schema";
 import { runCollectors, type CollectorOptions } from "@breadth/collectors";
-import { checkConvergence, evaluateInvariants, renderAgentBrief, runInsights, searchConcepts, TARGET_PLAN_FILE, TARGET_PLAN_SCHEMA, type BreadthOntology, type TargetPlan } from "@breadth/insights";
+import { applySketch, checkConvergence, checkInvariants, COMPONENT_LAYER, emptyTargetPlan, renderAgentBrief, runInsights, searchConcepts, TARGET_PLAN_FILE, validateTargetPlan, type BreadthOntology, type TargetPlan } from "@breadth/insights";
 import { loadOntology } from "./config.js";
 import { AGENTS } from "./hook.js";
+import { LOCAL_HEADER } from "./serve.js";
 import { diffRefs } from "./diff.js";
 
 /**
@@ -38,6 +39,8 @@ interface Ctx {
   graph: () => Promise<{ graph: FlowGraph; live: boolean }>;
   ontology: () => BreadthOntology | undefined;
   targetPlan: () => Promise<TargetPlan | null>;
+  /** Save an edited sketch. Returns the current one instead when somebody else saved first. */
+  savePlan: (plan: TargetPlan) => Promise<{ saved?: TargetPlan; conflict?: TargetPlan; live: boolean }>;
   report: (summary: string, files: string[]) => Promise<boolean>;
   changes: (base?: string) => Promise<string>;
 }
@@ -237,14 +240,75 @@ const TOOLS: Tool[] = [
   {
     name: "breadth_target_plan",
     description:
-      "Read the developer's active Architect Mode target plan (ghost components, target edges, and pinned invariants) and report plan completion: the percentage of plan items that exist in the actual codebase, what remains, and any invariant violations. Call this to implement visual architecture edits and verify plan completion reaches 100%.",
+      "Read the developer's active Architect Mode target plan (ghost components, target edges, and pinned invariants) and report plan completion: the percentage of plan items that exist in the actual codebase, what remains, and any invariant violations. Build it only when its status is approved; while it is a draft, help with breadth_sketch instead. Call it again after building to verify plan completion reaches 100%.",
     inputSchema: schema({}),
     async run(_args, ctx) {
       const plan = await ctx.targetPlan();
-      if (!plan) return "No active Architect Mode target plan. The developer can stage one in `breadth watch` -> Architect 3D mode.";
+      if (!plan) return "There is no sketch yet. The developer can draw one in `breadth watch` (Architect 3D), or you can start one with breadth_sketch.";
       const { graph } = await ctx.graph();
       const convergence = checkConvergence(graph, plan, ctx.ontology());
       return renderAgentBrief(plan, convergence);
+    },
+  },
+  {
+    name: "breadth_sketch",
+    description:
+      "Draw on the sketch you share with the developer in Architect mode, before any code is written: add components, wire them, mark nodes for removal, pin rules and ask questions. Use it when the developer wants to plan or sketch a change. The developer sees it at once, can change everything, and alone approves it. Refer to existing nodes by id (breadth_find) or by a unique name. Do not write code for a sketch until breadth_target_plan says it is approved.",
+    inputSchema: schema({
+      title: { type: "string" },
+      intent: { type: "string", description: "What the change is for. Kept only if the developer has not written it." },
+      add: {
+        type: "array",
+        items: schema(
+          { name: { type: "string" }, kind: { type: "string", enum: Object.keys(COMPONENT_LAYER) }, description: { type: "string" }, inside: { type: "string", description: "Existing service, module or file it belongs to." } },
+          ["name", "kind"],
+        ),
+      },
+      wire: {
+        type: "array",
+        items: schema({ from: { type: "string" }, to: { type: "string" }, label: { type: "string" }, kind: { type: "string", description: "Leave out: it follows from the two ends." } }, ["from", "to"]),
+      },
+      remove: { type: "array", items: { type: "string" }, description: "Existing nodes that the change deletes." },
+      rules: {
+        type: "array",
+        items: schema(
+          {
+            name: { type: "string" },
+            why: { type: "string" },
+            rule: {
+              type: "object",
+              description:
+                'One of {"type":"must_be_guarded","target":..,"by":..,"from"?:..}, {"type":"must_traverse","from":..,"through":..}, {"type":"must_not_call","from":..,"target":..}, {"type":"must_not_reach_external","from":..,"allow"?:[..]}.',
+            },
+          },
+          ["rule"],
+        ),
+      },
+      questions: { type: "array", items: { type: "string" }, description: "Decisions only the developer can make. Read the answers with breadth_target_plan." },
+      drop: { type: "array", items: { type: "string" }, description: "Items already on the sketch to take off again, by name or id." },
+    }),
+    async run(args, ctx) {
+      const { graph } = await ctx.graph();
+      let plan = (await ctx.targetPlan()) ?? emptyTargetPlan("Sketch");
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const r = applySketch(plan, graph, args, "agent");
+        const notes = r.problems.length ? ["", "Not applied:", ...r.problems.map((p) => `- ${p}`)] : [];
+        if (!r.applied.length) return ["Nothing changed on the sketch.", ...notes].join("\n");
+        const s = await ctx.savePlan(r.plan);
+        if (s.conflict) {
+          plan = s.conflict;
+          continue;
+        }
+        return [
+          "Sketch updated:",
+          ...r.applied.map((a) => `- ${a}`),
+          ...notes,
+          "",
+          s.live ? "The developer sees it in Architect mode now." : "Saved. The developer sees it in Architect mode when `breadth watch` starts.",
+          "It is a draft: wait for the developer's approval before writing code.",
+        ].join("\n");
+      }
+      return "The developer is editing the sketch right now. Try again in a moment.";
     },
   },
   {
@@ -259,7 +323,7 @@ const TOOLS: Tool[] = [
       if (!ont) return "No breadth.ontology.json found in this repository. Run `breadth ontology draft` to scaffold one.";
       const { graph } = await ctx.graph();
       const concepts = searchConcepts(ont, String(args.query ?? ""));
-      const violations = evaluateInvariants(graph, ont, { includeDrafts: Boolean(args.includeDrafts) });
+      const { violations, unchecked, checked } = checkInvariants(graph, ont, { includeDrafts: Boolean(args.includeDrafts) });
       const out: string[] = [
         `Ontology: ${ont.concepts.length} concept(s), ${ont.invariants.filter((i) => i.status === "certified").length} certified / ${ont.invariants.length} total invariant(s).`,
       ];
@@ -281,9 +345,10 @@ const TOOLS: Tool[] = [
           const tags = [v.provenance, ...v.uncertainty].filter(Boolean).join(", ");
           out.push(`- [${v.severity}] ${v.text}${tags ? ` (${tags})` : ""}`);
         }
-      } else {
-        out.push("", "All evaluated invariants pass.");
+      } else if (checked) {
+        out.push("", `${checked} rule(s) checked, no violations.`);
       }
+      if (unchecked.length) out.push("", `Not checked (${unchecked.length}), so treat as unverified:`, ...unchecked.map((u) => `- [${u.severity}] ${u.text}`));
       return out.join("\n");
     },
   },
@@ -441,28 +506,62 @@ export async function runMcp(opts: McpOptions): Promise<void> {
   let agent = "agent";
   let local: { graph: FlowGraph; at: number } | undefined;
 
+  const planPath = path.join(opts.root, TARGET_PLAN_FILE);
+  const readPlanFile = (): TargetPlan | null => {
+    if (!existsSync(planPath)) return null;
+    try {
+      const raw = JSON.parse(readFileSync(planPath, "utf8")) as TargetPlan;
+      return validateTargetPlan(raw).length ? null : raw;
+    } catch {
+      return null;
+    }
+  };
+  const real = (p: string) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  /** Is breadth running for this project? Another project's session must not receive this one's sketch. */
+  const planServer = async (): Promise<boolean> => {
+    try {
+      const res = await fetch(`${base}/api/info`, { signal: AbortSignal.timeout(800) });
+      const root = res.ok ? ((await res.json()) as { root?: string }).root : undefined;
+      return !!root && real(root) === real(opts.root);
+    } catch {
+      return false;
+    }
+  };
+
   const ctx: Ctx = {
     ontology() {
       return loadOntology(opts.root);
     },
     async targetPlan() {
-      try {
-        const res = await fetch(`${base}/api/plan`, { signal: AbortSignal.timeout(800) });
-        if (res.ok) {
-          const data = (await res.json()) as { plan?: TargetPlan | null };
-          if (data.plan?.schema === TARGET_PLAN_SCHEMA) return data.plan;
-        }
-      } catch {
-        /* no breadth watch */
+      if (await planServer()) {
+        const res = await fetch(`${base}/api/plan`, { signal: AbortSignal.timeout(2000) });
+        if (res.ok) return ((await res.json()) as { plan?: TargetPlan | null }).plan ?? null;
       }
-      const f = path.join(opts.root, TARGET_PLAN_FILE);
-      if (!existsSync(f)) return null;
-      try {
-        const raw = JSON.parse(readFileSync(f, "utf8")) as TargetPlan;
-        return raw?.schema === TARGET_PLAN_SCHEMA ? raw : null;
-      } catch {
-        return null;
+      return readPlanFile();
+    },
+    async savePlan(plan) {
+      if (await planServer()) {
+        const res = await fetch(`${base}/api/plan`, {
+          method: "POST",
+          headers: { "content-type": "application/json", [LOCAL_HEADER]: "1" },
+          body: JSON.stringify(plan),
+          signal: AbortSignal.timeout(5000),
+        });
+        const data = (await res.json()) as { plan?: TargetPlan; error?: string };
+        if (res.status === 409 && data.plan) return { conflict: data.plan, live: true };
+        if (!res.ok) throw new Error(data.error ?? `the sketch could not be saved (${res.status})`);
+        return { saved: data.plan, live: true };
       }
+      const saved = { ...plan, rev: (plan.rev ?? 0) + 1 };
+      mkdirSync(path.dirname(planPath), { recursive: true });
+      writeFileSync(planPath, JSON.stringify(saved, null, 2) + "\n");
+      return { saved, live: false };
     },
     async changes(base) {
       const { report } = await diffRefs({
@@ -537,7 +636,7 @@ export async function runMcp(opts: McpOptions): Promise<void> {
           capabilities: { tools: {} },
           serverInfo: { name: "breadth", version: opts.version },
           instructions:
-            "breadth maps this codebase as a graph. At the start of each task call breadth_report_task with a one-line summary so the developer can follow your work on the live canvas. If the developer staged visual changes in Architect 3D mode, call breadth_target_plan to inspect the target architecture and check plan completion as you build. Use breadth_impact and breadth_ontology before changing critical code, and call breadth_changes before finishing.",
+            "breadth maps this codebase as a graph. At the start of each task call breadth_report_task with a one-line summary so the developer can follow your work on the live canvas. When the developer wants to plan or sketch a change, draw it with breadth_sketch and let them edit and approve it. To build a sketch, read it with breadth_target_plan, start only when it is approved, and check plan completion as you build. Use breadth_impact and breadth_ontology before changing critical code, and call breadth_changes before finishing.",
         });
       }
       case "ping":

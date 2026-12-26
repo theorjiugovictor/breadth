@@ -14,7 +14,7 @@ import {
   buildInsightProjection,
   checkSpec,
   draftOntology,
-  evaluateInvariants,
+  checkInvariants,
   runInsights,
   describeChanges,
   diffGraph,
@@ -963,22 +963,24 @@ async function cmdOntology(args: string[]) {
     if (!ontology) throw new Error(`no ${ONTOLOGY_FILE} found in ${target}; run \`breadth ontology draft\` to create one`);
     const config = loadConfig(target, values.config);
     const graph = await runCollectors(target, config.collectors, { exclude: config.exclude, include: config.include, settings: config.settings, log });
-    const violations = evaluateInvariants(graph, ontology, { includeDrafts: !!values["include-drafts"] });
+    const { violations, unchecked, checked, skippedDrafts } = checkInvariants(graph, ontology, { includeDrafts: !!values["include-drafts"] });
     if (values.json) {
-      process.stdout.write(JSON.stringify(violations, null, 2) + "\n");
-    } else if (!violations.length) {
-      const certified = ontology.invariants.filter((i) => i.status === "certified").length;
-      process.stdout.write(`breadth: all ${certified} certified invariant(s) passed\n`);
+      process.stdout.write(JSON.stringify([...violations, ...unchecked.map((u) => ({ ...u, unchecked: true }))], null, 2) + "\n");
     } else {
       for (const v of violations) {
         const meta = [v.provenance, ...v.uncertainty].join(", ");
         process.stdout.write(`✖ [${v.severity}] ${v.text}${meta ? ` (${meta})` : ""}\n`);
       }
+      for (const u of unchecked) process.stdout.write(`? [${u.severity}] ${u.text}\n`);
+      process.stdout.write(
+        `breadth: ${checked} rule(s) checked, ${violations.length} violated${unchecked.length ? `, ${unchecked.length} could not be checked` : ""}${skippedDrafts ? `, ${skippedDrafts} draft(s) skipped` : ""}\n`,
+      );
     }
     const failOn = (values["fail-on"] ?? "high") as "high" | "medium" | "low";
     const rank = { high: 0, medium: 1, low: 2 } as const;
     if (!(failOn in rank)) throw new Error("--fail-on takes high, medium or low");
-    if (violations.some((v) => rank[v.severity] <= rank[failOn])) process.exitCode = 2;
+    // A rule that cannot be checked is not a pass.
+    if ([...violations, ...unchecked].some((v) => rank[v.severity] <= rank[failOn])) process.exitCode = 2;
     return;
   }
   process.stdout.write(
