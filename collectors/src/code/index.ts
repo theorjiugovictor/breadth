@@ -4,6 +4,7 @@ import type { FlowGraph } from "@breadth/schema";
 import type { Collector, CollectorOptions } from "../core/types.js";
 import { isDirectory, walkFiles } from "../core/walk.js";
 import "./parser-node.js";
+import { parsePackageJson, type LocalPackage } from "./packages.js";
 import { buildGraph } from "./build.js";
 import type { FileModel } from "./model.js";
 import { langForFile } from "./parser.js";
@@ -73,8 +74,19 @@ export const codeCollector: Collector = {
       }
     }
 
+    const packages: LocalPackage[] = [];
+    for (const rel of otherFiles.filter((f) => path.basename(f) === "package.json")) {
+      try {
+        const p = parsePackageJson(rel, await fs.readFile(path.join(root, rel), "utf8"));
+        if (p) packages.push(p);
+      } catch {
+        /* unreadable manifest: its imports stay external */
+      }
+    }
+
     const graph = buildGraph({
       protos,
+      packages,
       rootName: path.basename(root) || "root",
       files: models,
       otherFiles,

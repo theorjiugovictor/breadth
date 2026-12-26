@@ -172,7 +172,7 @@ export function extractGo(path: string, root: Node): FileModel {
               firstArg: (first ? (stringLiteral(first) ?? suffixLiteral(first)) : undefined) ?? (args?.namedChildren[1] ? stringLiteral(args.namedChildren[1]) : undefined),
               receiver: parts.length > 1 && parts[0] !== "self" ? ctx.types.get(parts[0]) : undefined,
               argNames: argIdentifiers(args),
-              kwargs: { ...namedArgs(args), ...structArgs(args) },
+              kwargs: { ...namedArgs(args), ...structArgs(args), ...routeMethods(node) },
             });
           }
           if (fn.type === "selector_expression") {
@@ -297,6 +297,16 @@ export function extractGo(path: string, root: Node): FileModel {
   }
   m.constants = Object.fromEntries(Object.entries(constants).filter(([, v]) => v));
   return m;
+}
+
+/** r.HandleFunc("/cart", h).Methods(http.MethodPost, http.MethodHead): the method that says what the route is for. */
+function routeMethods(call: Node): Record<string, string> {
+  const sel = call.parent;
+  if (sel?.type !== "selector_expression" || sel.childForFieldName("field")?.text !== "Methods") return {};
+  const args = sel.parent?.childForFieldName("arguments")?.text ?? "";
+  const named = [...args.matchAll(/Method([A-Z][a-z]+)|"([A-Z]+)"/g)].map((m) => (m[1] ?? m[2]).toUpperCase());
+  const main = named.find((m) => m !== "HEAD" && m !== "OPTIONS") ?? named[0];
+  return main ? { httpMethod: main } : {};
 }
 
 /** baseURL + "/cart": the literal part, which carries the route or URL path. */
