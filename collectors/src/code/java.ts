@@ -2,7 +2,7 @@ import type { Node } from "web-tree-sitter";
 import type { Port } from "@breadth/schema";
 import { emptyModel, type Def, type FileModel } from "./model.js";
 import { MIN_FINGERPRINT } from "./python.js";
-import { argIdentifiers, argValue, calleeParts, collectConstants, fingerprint, firstLine, namedArgs, stringLiteral, truncate } from "./util.js";
+import { argIdentifiers, argValue, calleeParts, collectConstants, fingerprint, firstLine, namedArgs, runsConditionally, stringLiteral, truncate } from "./util.js";
 
 const LOOPS = new Set(["for_statement", "enhanced_for_statement", "while_statement", "do_statement"]);
 const CONDITIONALS = new Set(["if_statement", "ternary_expression", "switch_block_statement_group", "switch_rule", "catch_clause"]);
@@ -298,8 +298,8 @@ export function extractJava(path: string, root: Node): FileModel {
         return;
       }
     }
-    const next = LOOPS.has(node.type) ? { ...ctx, inLoop: true } : CONDITIONALS.has(node.type) ? { ...ctx, conditional: true } : ctx;
-    for (const c of node.namedChildren) if (c) visit(c, next);
+    const next = LOOPS.has(node.type) ? { ...ctx, inLoop: true } : ctx;
+    for (const c of node.namedChildren) if (c) visit(c, runsConditionally(node, c, CONDITIONALS) ? { ...next, conditional: true } : next);
   };
 
   for (const t of root.namedChildren) if (t && TYPE_DECLS.has(t.type)) visitType(t, undefined);

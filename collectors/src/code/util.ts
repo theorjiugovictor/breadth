@@ -224,3 +224,21 @@ export function namedArgs(args: Node | null | undefined): Record<string, string>
   }
   return Object.keys(out).length ? out : undefined;
 }
+
+const SHORT_CIRCUIT = new Set(["&&", "||", "and", "or", "??"]);
+
+/**
+ * Whether `child` runs only sometimes when `node` runs. The test of an `if` always runs, so
+ * `if (!verify(x)) return` is an unconditional call to verify; its branches are conditional,
+ * and so is the right side of `a && b`.
+ */
+export function runsConditionally(node: Node, child: Node, conditionals: Set<string>): boolean {
+  if (node.type === "binary_expression" || node.type === "boolean_operator") {
+    const op = node.childForFieldName("operator")?.text;
+    return !!op && SHORT_CIRCUIT.has(op) && node.childForFieldName("right")?.id === child.id;
+  }
+  if (!conditionals.has(node.type)) return false;
+  // Python's `a if test else b` has no field names: the test is the second child.
+  if (node.type === "conditional_expression") return node.namedChildren[1]?.id !== child.id;
+  return node.childForFieldName("condition")?.id !== child.id && node.childForFieldName("initializer")?.id !== child.id;
+}
