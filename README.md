@@ -475,20 +475,20 @@ Everything in the draft has `"status": "draft"` and is not enforced. Read each r
 
 | Rule | Meaning |
 | --- | --- |
-| `must_traverse` | `from` must be able to reach `through`, for example checkout must reach the cart check |
+| `must_traverse` | `from` must be able to reach `through`, for example `charge` must reach the fraud check |
 | `must_not_call` | `from` must not reach `target`, directly or through other nodes |
 | `must_not_reach_external` | `from` must not reach an external API, except those in `allow` |
 
 ```json
 {
-  "id": "inv:checkout-requires-validatecart",
-  "name": "checkout requires validateCart",
-  "description": "Checkout must call the cart check.",
+  "id": "inv:charge-requires-risk-score",
+  "name": "charge requires risk_score",
+  "description": "A payment must be scored for fraud.",
   "severity": "high",
   "rule": {
     "type": "must_traverse",
-    "from": "code:fn:services/gateway/src/routes/checkout.ts#checkout",
-    "through": "code:fn:services/gateway/src/routes/checkout.ts#validateCart"
+    "from": "code:fn:services/payments/app/main.py#charge",
+    "through": "code:fn:services/payments/app/fraud.py#risk_score"
   },
   "status": "certified"
 }
