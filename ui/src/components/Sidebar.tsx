@@ -8,7 +8,9 @@ import type { LiveState } from "../live";
 import type { GraphIndex } from "../graph/model";
 import { ancestors } from "../graph/model";
 import { EDGE_STYLE, LAYER_LABEL, edgeColor, nodeVisual } from "../graph/visual";
-import type { Filters } from "../graph/view";
+import { LENS, type Filters, type Lens } from "../graph/view";
+import type { Journey } from "@breadth/insights";
+import { JourneyList } from "./Journeys";
 
 export type SideTab = "explore" | "insights" | "live" | "changes";
 
@@ -16,6 +18,14 @@ interface Props {
   index: GraphIndex;
   filters: Filters;
   onFilters: (f: Filters) => void;
+  lens: Lens;
+  lenses: Exclude<Lens, "custom">[];
+  onLens: (l: Exclude<Lens, "custom">) => void;
+  journeys: Journey[];
+  activeJourney?: string;
+  journeyStep: number;
+  onJourney: (id: string | undefined) => void;
+  onJourneyStep: (i: number) => void;
   onPick: (id: string) => void;
   tab: SideTab;
   onTab: (t: SideTab) => void;
@@ -47,7 +57,7 @@ function search(index: GraphIndex, q: string): FlowNode[] {
   return scored.sort((a, b) => a[0] - b[0]).slice(0, 30).map(([, n]) => n);
 }
 
-export function Sidebar({ index, filters, onFilters, onPick, tab, onTab, insights, activeInsight, onInsight, onReplay, live, followAgent, onFollowAgent, activeChange, onChange }: Props) {
+export function Sidebar({ index, filters, onFilters, lens, lenses, onLens, journeys, activeJourney, journeyStep, onJourney, onJourneyStep, onPick, tab, onTab, insights, activeInsight, onInsight, onReplay, live, followAgent, onFollowAgent, activeChange, onChange }: Props) {
   const [q, setQ] = useState("");
   const [hl, setHl] = useState(0);
   const results = useMemo(() => search(index, q), [index, q]);
@@ -172,6 +182,23 @@ export function Sidebar({ index, filters, onFilters, onPick, tab, onTab, insight
         </div>
       )}
 
+      {!q && <JourneyList journeys={journeys} active={activeJourney} stepIdx={journeyStep} onOpen={onJourney} onStep={onJourneyStep} />}
+
+      {lenses.length > 1 && (
+        <div className="group">
+          <div className="section-title">Show</div>
+          <div className="lenses">
+            {lenses.map((l) => (
+              <button key={l} className={lens === l ? "on" : ""} aria-pressed={lens === l} title={LENS[l].title} onClick={() => onLens(l)}>
+                {LENS[l].label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <details className="advanced">
+        <summary>Layers and connections</summary>
       <div className="group">
         <div className="section-title">
           Layers
@@ -210,8 +237,9 @@ export function Sidebar({ index, filters, onFilters, onPick, tab, onTab, insight
           );
         })}
       </div>
+      </details>
       <div className="side-foot">
-        Double-click a card to open it. Click to inspect. Use the breadcrumbs to go back up.
+        Click a card to see what it connects to. Double-click to look inside. Point at a line to read it. Use the breadcrumbs to go back up.
       </div>
     </aside>
   );

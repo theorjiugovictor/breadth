@@ -574,18 +574,32 @@ Built-in presets: `anthropic`, `openai`, `gemini`, `ollama`, `openrouter`, `groq
 
 ## Using the canvas
 
+### What this system does
+
+The map opens on your system: its services and the databases, queues and outside APIs they use, wherever they sit in the folders. A repository without services opens on its main packages or folders.
+
+The left sidebar lists **journeys**, the main things the system does. breadth finds them by following each entry point that nothing inside the system calls, such as `POST /checkout`, to everything it touches. Pick one and it plays on the map, one sentence at a time:
+
+> Gateway asks orders: create order → Payments runs a check: risk score → Payments calls api.stripe.com → Notifier picks up order-created
+
+The sentences come from names in the code, without an LLM, so they are as clear as your names are. *Sometimes* marks a step inside a condition and *later* one that happens through a queue. Journeys are read from the code: they show what can happen, in the order it is written. To see what did happen, use [traces](#live-data-traces-and-traffic-from-running-systems). A repository without endpoints lists programs and functions that nothing calls, which is less telling.
+
+### Finding your way
+
 | | |
 |---|---|
-| Click a card | Open the side panel: **Overview** (connections, metadata), **Inputs**, **Outputs** (ports, plus real values per run), **Source** (file and line or resource ref, code preview, open in VS Code) |
-| Double-click a card | Drill into it. Breadcrumbs at the top go back up; Backspace goes up one level |
+| **Show** | One view at a time: System, Infrastructure, Delivery, Specs, or Everything. Single layers and connection kinds are under *Layers and connections* |
+| Click a card | Everything it does not connect to fades, its lines get names, and the side panel opens: **Overview** (connections, metadata), **Inputs**, **Outputs** (ports, plus real values per run), **Source** (file and line or resource ref, code preview, open in VS Code) |
+| Point at a line or card | Shows what flows (`POST /orders`, `INSERT orders`, `consume order-created`) and how often (`×4`), with `↻` inside a loop. There is one line between two cards, whatever flows along it. Faded lines are conditional |
+| Double-click a card | Look inside it. Breadcrumbs at the top go back up; Backspace goes up one level |
 | Dashed cards | Context: nodes outside the current level that connect to it |
-| Edge labels | What flows (`POST /orders`, `INSERT orders`, `consume order-created`), how often (`×4`), `↻` when inside a loop. Faded edges are conditional |
-| Left sidebar | Search (jumps to and selects the node), layer toggles, connection kinds |
+| Search | Jumps to a node and switches to the view that shows it |
+| Journey | Space plays and pauses, the arrow keys step, Esc closes it |
 | Trace mode | Pick a run, then step or play. The active node glows, visited nodes and edges are highlighted, `×N` badges show how often a node ran. **Follow** drills into the active node automatically |
 
 Big graphs stay readable:
 
-- The canvas opens at the highest useful level.
+- Tests are left out of the system view and of journeys.
 - It never renders more than 150 nodes; the least connected nodes are grouped into one "N more" node.
 - Edges between hidden nodes are folded into their visible ancestors.
 

@@ -97,6 +97,8 @@ export {
   type SketchEdit,
   type SketchResult,
 } from "./sketch.js";
+export { systemMap, isTraffic, type SystemMap } from "./system.js";
+export { findJourneys, endpointTitle, type Journey, type JourneyStep } from "./journeys.js";
 export { behaviourUnits, serviceFingerprint, type Unit } from "./units.js";
 export { staleEvidence } from "./rules/evidence-status.js";
 export { checkSpec, type SpecHints } from "./spec.js";

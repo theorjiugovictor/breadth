@@ -581,8 +581,9 @@ pre,
     stroke-width 0.2s,
     opacity 0.2s;
 }
+/* The path carries its own opacity inline (conditional calls). */
 .react-flow__edge.dim .react-flow__edge-path {
-  opacity: 0.25;
+  opacity: 0.18 !important;
 }
 @keyframes dash {
   to {
@@ -1675,4 +1676,144 @@ pre,
 .link-row.removed > span:not(.meta) {
   text-decoration: line-through;
   color: var(--text-3);
+}
+
+/* ---------- lenses and journeys ---------- */
+.lenses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.lenses button {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  background: var(--surface);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.lenses button:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.lenses button.on {
+  background: var(--text);
+  border-color: var(--text);
+  color: var(--surface);
+}
+.advanced > summary {
+  padding: 6px 4px;
+  color: var(--text-3);
+  font-size: 12px;
+  cursor: pointer;
+}
+.journey {
+  border-radius: var(--radius-sm);
+}
+.journey.on {
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.journey-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.journey-head:hover {
+  background: var(--surface-3);
+}
+.journey-head svg {
+  flex: none;
+  color: var(--accent-text);
+}
+.journey-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+}
+.journey-title small {
+  display: block;
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.journey-head .count {
+  flex: none;
+  color: var(--text-3);
+  font-size: 11px;
+}
+.journey ol {
+  margin: 0;
+  padding: 0 6px 8px;
+  list-style: none;
+}
+.journey li button {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+}
+.journey li button:hover {
+  background: var(--surface-3);
+}
+.journey li button.done {
+  color: var(--text-2);
+}
+.journey li button.now {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.journey li .n {
+  flex: none;
+  width: 16px;
+  color: var(--text-3);
+  text-align: right;
+}
+.journey-when {
+  color: var(--text-3);
+  font-size: 11px;
+  font-style: italic;
+}
+.journey-player {
+  width: min(620px, calc(100% - 32px));
+}
+.journey-now {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.journey-now small {
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 400;
+}
+.journey-now .journey-when {
+  font-weight: 400;
 }

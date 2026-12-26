@@ -34,6 +34,8 @@ export interface TraceOverlay {
   errors: Set<string>;
   traversedEdges: Set<string>;
   currentEdge?: string;
+  /** A journey: everything it will pass. What is outside fades; what is still to come stays readable. */
+  scope?: { nodes: Set<string>; edges: Set<string> };
 }
 
 interface Props {
@@ -60,6 +62,7 @@ const SEV_RANK: Record<Severity, number> = { critical: 3, warning: 2, info: 1 };
 
 export function Canvas({ view, selected, trace, theme, centerOn, highlight, flags, marks, edgeMarks, live, onSelect, onDrill }: Props) {
   const [positions, setPositions] = useState<Map<string, Positioned>>(new Map());
+  const [routes, setRoutes] = useState<Map<string, { x: number; y: number }[]>>(new Map());
   const [layoutKey, setLayoutKey] = useState(0);
   const rf = useReactFlow();
   const lastFit = useRef<{ focus?: string; centerOn?: string }>({});
@@ -68,9 +71,10 @@ export function Canvas({ view, selected, trace, theme, centerOn, highlight, flag
   useEffect(() => {
     viewRef.current = view;
     let cancelled = false;
-    layoutView(view).then((pos) => {
+    layoutView(view).then((layout) => {
       if (cancelled) return;
-      setPositions(pos);
+      setPositions(layout.nodes);
+      setRoutes(layout.routes);
       setLayoutKey((k) => k + 1);
     });
     return () => {
@@ -87,7 +91,7 @@ export function Canvas({ view, selected, trace, theme, centerOn, highlight, flag
     const t = setTimeout(() => {
       const p = centerOn ? positions.get(centerOn) : undefined;
       if (p) rf.setCenter(p.x + p.width / 2, p.y + p.height / 2, { zoom: 1.1, duration: 350 });
-      else rf.fitView({ padding: 0.14, duration: 300, maxZoom: 1.15 });
+      else rf.fitView({ padding: view.overview ? 0.07 : 0.14, duration: 300, maxZoom: 1.15 });
     }, 30);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -137,6 +141,27 @@ export function Canvas({ view, selected, trace, theme, centerOn, highlight, flag
     return { active, visited, runs, errors, hl, flagged, changed };
   }, [trace, view, highlight, flags, marks]);
 
+  // Pointing at a card or a line names its connections; selecting a card fades the rest.
+  const [hover, setHover] = useState<{ node?: string; edge?: string }>({});
+  const near = useMemo(() => {
+    if (!selected || trace || highlight || !view.nodes.some((n) => n.id === selected)) return undefined;
+    const s = new Set([selected]);
+    for (const e of view.edges) {
+      if (e.source === selected) s.add(e.target);
+      if (e.target === selected) s.add(e.source);
+    }
+    return s;
+  }, [selected, view, trace, highlight]);
+  const scope = useMemo(() => {
+    if (!trace?.scope) return undefined;
+    const nodes = new Set<string>();
+    for (const id of trace.scope.nodes) {
+      const r = view.repOf(id);
+      if (r) nodes.add(r);
+    }
+    return { nodes, edges: trace.scope.edges };
+  }, [trace, view]);
+
   const selfLoops = useMemo(() => new Set(view.edges.filter((e) => e.source === e.target).map((e) => e.source)), [view]);
 
   const nodes: Node[] = useMemo(() => {
@@ -149,21 +174,20 @@ export function Canvas({ view, selected, trace, theme, centerOn, highlight, flag
           selected: selected === n.id,
           active: overlay.active === n.id,
           visited: overlay.visited.has(n.id),
-          dim: highlight ? !overlay.hl.has(n.id) : !!trace && !overlay.visited.has(n.id) && overlay.active !== n.id,
+          dim: highlight ? !overlay.hl.has(n.id) : scope ? !scope.nodes.has(n.id) : trace ? !overlay.visited.has(n.id) && overlay.active !== n.id : !!near && !near.has(n.id),
           insight: highlight && overlay.hl.has(n.id) ? highlight.severity : undefined,
           flag: !trace && !highlight ? overlay.flagged.get(n.id) : undefined,
-          runs: trace ? (overlay.runs.get(n.id) ?? 0) : 0,
+          runs: trace && !scope ? (overlay.runs.get(n.id) ?? 0) : 0,
           error: overlay.errors.has(n.id),
           hasSelfLoop: selfLoops.has(n.id),
           change: overlay.changed.get(n.id),
         };
         return { id: n.id, type: "card", position: { x: p.x, y: p.y }, data, draggable: true, selectable: false, initialWidth: p.width, initialHeight: p.height };
       });
-  }, [view, positions, selected, overlay, trace, selfLoops, highlight]);
+  }, [view, positions, selected, overlay, trace, selfLoops, highlight, near, scope]);
 
   const edges: Edge[] = useMemo(() => {
     const byId = new Map(view.nodes.map((n) => [n.id, n]));
-    const showLabel = view.edges.length <= 120;
     const hex = EDGE_HEX[theme];
     return view.edges
       .filter((e) => positions.has(e.source) && positions.has(e.target))
@@ -175,7 +199,10 @@ export function Canvas({ view, selected, trace, theme, centerOn, highlight, flag
         const current = !!trace?.currentEdge && e.edgeIds.includes(trace.currentEdge);
         const marksOf = edgeMarks ? e.edgeIds.map((id) => edgeMarks.get(id)) : [];
         const diff = marksOf.includes("added") ? "added" : marksOf.length && marksOf.every((m) => m === "removed") ? "removed" : undefined;
-        const data: EdgeData = { e, traversed, showLabel, diff };
+        const touches = (id: string | undefined) => !!id && (e.source === id || e.target === id);
+        const showLabel = hover.edge === e.id || touches(hover.node) || (scope ? current : traversed) || (!trace && !highlight && touches(selected));
+        const faded = scope ? !e.edgeIds.some((id) => scope.edges.has(id)) : trace || highlight ? !traversed : !!near && !touches(selected);
+        const data: EdgeData = { e, traversed, showLabel, diff, route: routes.get(e.id) };
         const color = traversed ? "#ff6d5a" : hex[e.kind];
         return {
           id: e.id,
@@ -185,14 +212,34 @@ export function Canvas({ view, selected, trace, theme, centerOn, highlight, flag
           targetHandle: handleId(byId.get(e.target), "in", e.targetPort),
           type: "flow",
           data,
-          className: [traversed && "traversed", current && "current", (trace || highlight) && !traversed && "dim"].filter(Boolean).join(" "),
+          className: [traversed && "traversed", current && "current", faded && "dim"].filter(Boolean).join(" "),
           markerEnd: { type: MarkerType.ArrowClosed, color, width: 14, height: 14 },
-          zIndex: traversed ? 2 : 0,
+          ...(e.both ? { markerStart: { type: MarkerType.ArrowClosed, color, width: 14, height: 14, orient: "auto-start-reverse" } } : {}),
+          zIndex: showLabel ? 3 : traversed ? 2 : 0,
         } satisfies Edge;
       });
-  }, [view, positions, trace, theme, highlight, overlay, edgeMarks]);
+  }, [view, positions, trace, theme, highlight, overlay, edgeMarks, hover, selected, near, scope, routes]);
+
+  // The side panel takes room on the right: bring back what the selected card connects to.
+  useEffect(() => {
+    if (!near) return;
+    const t = setTimeout(() => {
+      const box = document.querySelector(".react-flow")?.getBoundingClientRect();
+      const { x, y, zoom } = rf.getViewport();
+      const hidden = [...near].some((id) => {
+        const p = positions.get(id);
+        return !!p && !!box && (p.x * zoom + x < 0 || (p.x + p.width) * zoom + x > box.width || p.y * zoom + y < 0 || (p.y + p.height) * zoom + y > box.height);
+      });
+      if (hidden) rf.fitView({ nodes: [...near].map((id) => ({ id })), padding: 0.1, duration: 300, maxZoom: Math.max(zoom, 0.75) });
+    }, 120);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected, layoutKey]);
 
   const onNodesChange = useCallback((changes: NodeChange[]) => {
+    // A card that was moved by hand: its lines no longer follow the computed way around.
+    const moved = new Set(changes.flatMap((c) => (c.type === "position" && c.position && c.dragging ? [c.id] : [])));
+    if (moved.size) setRoutes((prev) => new Map([...prev].filter(([id]) => !viewRef.current.edges.some((e) => e.id === id && (moved.has(e.source) || moved.has(e.target))))));
     setPositions((prev) => {
       let next: Map<string, Positioned> | undefined;
       for (const c of changes) {
@@ -219,6 +266,10 @@ export function Canvas({ view, selected, trace, theme, centerOn, highlight, flag
         if (v && v.childCount > 0) onDrill(n.id);
       }}
       onPaneClick={() => onSelect(undefined)}
+      onNodeMouseEnter={(_, n) => setHover({ node: n.id })}
+      onNodeMouseLeave={() => setHover({})}
+      onEdgeMouseEnter={(_, e) => setHover({ edge: e.id })}
+      onEdgeMouseLeave={() => setHover({})}
       colorMode={theme}
       minZoom={0.08}
       maxZoom={2.2}
