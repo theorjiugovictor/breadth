@@ -2,11 +2,11 @@ import type { EdgeKind, FlowEdge, FlowGraph, FlowNode, Layer, NodeKind, Uncertai
 import { evaluateInvariants, type BreadthOntology, type CertifiedInvariant, type InvariantViolation } from "./ontology.js";
 
 /**
- * Bidirectional Architect Plan & Eigenvalue Convergence Engine.
+ * Bidirectional Architect plan and plan completion check.
  *
  * Code stays the source of truth. Spatial gestures in Architect Mode (dropping ghost
  * components, wiring edges, pinning invariants) produce a TargetPlan that coding agents
- * execute over MCP, while checkConvergence() measures how close real code is to the target.
+ * execute over MCP, while checkConvergence() measures how much of the target exists in the real code.
  */
 
 export const TARGET_PLAN_SCHEMA = "breadth-target-plan/1" as const;
@@ -155,8 +155,9 @@ function resolveEndpointIds(graph: FlowGraph, ref: string, proposedNodes: Map<st
 }
 
 /**
- * Eigenvalue convergence check: compare the real scanned FlowGraph against the architect's
- * TargetPlan + certified invariants. Returns 0..100 convergence score and remaining work.
+ * Plan completion: compare the real scanned FlowGraph against the architect's
+ * TargetPlan + certified invariants. Returns the percentage of plan items
+ * found in the graph (0..100) and the remaining work.
  */
 export function checkConvergence(
   graph: FlowGraph,
@@ -247,7 +248,7 @@ export function renderAgentBrief(plan: TargetPlan, convergence?: ConvergenceRepo
     const total = convergence.satisfied.length + convergence.remaining.length;
     const violText = convergence.violations.length ? ", " + convergence.violations.length + " invariant violation(s)" : "";
     const uncText = convergence.uncertainty.length ? " [" + convergence.uncertainty.join(", ") + "]" : "";
-    out.push("", "Convergence: " + convergence.score + "% (" + convergence.satisfied.length + "/" + total + " targets satisfied" + violText + ")" + uncText);
+    out.push("", "Plan completion: " + convergence.score + "% (" + convergence.satisfied.length + "/" + total + " targets satisfied" + violText + ")" + uncText);
   }
   if (plan.addNodes.length) {
     out.push("", "## Components to Add");
@@ -285,6 +286,6 @@ export function renderAgentBrief(plan: TargetPlan, convergence?: ConvergenceRepo
     out.push("", "## Invariant Violations");
     for (const v of convergence.violations) out.push("- ✖ [" + v.severity + "] " + v.text);
   }
-  out.push("", "Verify progress with `breadth_target_plan` and `breadth_changes` until convergence reaches 100% with 0 invariant violations.");
+  out.push("", "Verify progress with `breadth_target_plan` and `breadth_changes` until plan completion reaches 100% with 0 invariant violations.");
   return out.join("\n");
 }

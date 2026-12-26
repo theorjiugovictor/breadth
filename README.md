@@ -441,8 +441,62 @@ The **breadth live** extension sends unsaved editor buffers to `breadth watch` (
 | `breadth_impact` | Everything that depends on a node, up to N hops, and the endpoints it is reachable from |
 | `breadth_requirements` | The spec requirements a node implements or verifies, with scenarios, success criteria, tests and evidence; or every open spec change. One line for repositories without specs |
 | `breadth_insights` | Findings, optionally for one file or folder |
+| `breadth_target_plan` | The plan staged in [Architect mode](#architect-mode-plan-a-change-before-it-is-built), what is already built and what remains |
+| `breadth_ontology` | The concepts and rules in [`breadth.ontology.json`](#ontology-name-the-concepts-and-certify-the-rules), and which certified rules are broken now |
 
 MCP does not replace hooks. An MCP server hears from the agent only when the agent decides to call a tool, so it cannot observe edits; hooks and file watching capture those. What MCP adds is the other direction: the agent can use the graph instead of reading every file, and can say what it is doing. When `breadth watch` is running, the tools read its live graph. Otherwise they scan the project themselves.
+
+## Architect mode: plan a change before it is built
+
+The other views show what the code does now. Architect mode shows what you want it to become. You sketch the change on a 3D view of the graph, and your coding agent reads that sketch as a plan.
+
+1. Run `breadth watch` and choose **Architect 3D** in the top bar.
+2. Add a component (cache or database, queue, guard, service, external API), **Wire** two nodes, mark a node to **Remove**, or pin an **Invariant** (a node that another node must reach).
+3. Press **Send to Agent**. The plan is saved to `.breadth/target-plan.json` and a written brief is copied to your clipboard.
+4. An agent connected through [MCP](#mcp-the-graph-as-tools-for-the-agent) reads the plan with `breadth_target_plan`, builds it, and calls the tool again to see what remains.
+
+The code stays the source of truth. Architect mode never edits it.
+
+**Plan completion** is the percentage of planned additions and removals that breadth finds in the scanned code. If 3 of 4 items are there, it shows 75%. It checks structure only: it does not say that the code is correct or tested. Broken invariants are listed separately, so a plan is finished when it reaches 100% with no violations.
+
+## Ontology: name the concepts and certify the rules
+
+`breadth.ontology.json` is an optional file that you commit with your code. It holds two things that a scan cannot know for certain:
+
+- **Concepts** link a business term to the code behind it, so an agent can search for "refunds" and find the right functions.
+- **Invariants** are rules about the structure that must stay true.
+
+```sh
+breadth ontology draft          # scans the code and writes a first draft
+breadth ontology check          # checks the certified rules; exits with code 2 on a high-severity violation
+```
+
+Everything in the draft has `"status": "draft"` and is not enforced. Read each rule and change its status to `"certified"` when you agree with it. From then on, a broken rule also appears in `breadth diff`, in the pull request comment and in the MCP tools.
+
+| Rule | Meaning |
+| --- | --- |
+| `must_traverse` | `from` must be able to reach `through`, for example checkout must reach the cart check |
+| `must_not_call` | `from` must not reach `target`, directly or through other nodes |
+| `must_not_reach_external` | `from` must not reach an external API, except those in `allow` |
+
+```json
+{
+  "id": "inv:checkout-requires-validatecart",
+  "name": "checkout requires validateCart",
+  "description": "Checkout must call the cart check.",
+  "severity": "high",
+  "rule": {
+    "type": "must_traverse",
+    "from": "code:fn:services/gateway/src/routes/checkout.ts#checkout",
+    "through": "code:fn:services/gateway/src/routes/checkout.ts#validateCart"
+  },
+  "status": "certified"
+}
+```
+
+Use node ids in rules, as the draft does. A plain name also works, but it matches every node with that name, so it can report a problem that is not there.
+
+Two limits to know about. `must_traverse` proves that a path to the check exists, not that every path goes through it. A rule whose `from` node is no longer in the graph is skipped, so update the file when you rename code.
 
 ## CLI
 
@@ -459,6 +513,8 @@ breadth mcp [path] [--port 4321]
 breadth hook [--port 4321] [--agent name]
 breadth llm [providers|check]
 breadth insights <flowgraph.json> [--json] [--write] [--fail-on warning|critical] [--rules a,b] [--list]
+breadth ontology draft [path] [-o breadth.ontology.json]
+breadth ontology check [path] [-f file] [--include-drafts] [--fail-on high|medium|low] [--json]
 breadth validate <flowgraph.json>
 breadth collectors
 ```
