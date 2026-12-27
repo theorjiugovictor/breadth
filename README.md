@@ -578,11 +578,24 @@ Built-in presets: `anthropic`, `openai`, `gemini`, `ollama`, `openrouter`, `groq
 
 The map opens on your system: its services and the databases, queues and outside APIs they use, wherever they sit in the folders. A repository without services opens on its main packages or folders.
 
-The left sidebar lists **journeys**, the main things the system does. breadth finds them by following each entry point that nothing inside the system calls, such as `POST /checkout`, to everything it touches. Pick one and it plays on the map, one sentence at a time:
+The left sidebar lists **journeys**, the main things the system does. breadth finds the places where something outside starts the code, and follows each one to everything it touches. Pick one and it plays on the map, one sentence at a time:
 
 > Gateway asks orders: create order → Payments runs a check: risk score → Payments calls api.stripe.com → Notifier picks up order-created
 
-The sentences come from names in the code, without an LLM, so they are as clear as your names are. *Sometimes* marks a step inside a condition and *later* one that happens through a queue. Journeys are read from the code: they show what can happen, in the order it is written. To see what did happen, use [traces](#live-data-traces-and-traffic-from-running-systems). A repository without endpoints lists programs and functions that nothing calls, which is less telling.
+The sentences come from names in the code, without an LLM, so they are as clear as your names are. *Sometimes* marks a step inside a condition and *later* one that happens through a queue. Journeys are read from the code: they show what can happen, in the order it is written. To see what did happen, use [traces](#live-data-traces-and-traffic-from-running-systems).
+
+![A checkout played step by step across the services](docs/img/hero-light.png)
+
+| Starts at | Recognised from |
+|---|---|
+| A request | HTTP routes and gRPC methods that nothing inside the system calls |
+| A message | Queues and topics that are only read here |
+| A command | click, typer, argparse, commander, yargs, cobra, urfave/cli, picocli, or a `switch` on the command name |
+| A schedule | Celery tasks, APScheduler, node-cron, cron for Go, NestJS `@Cron`, Spring `@Scheduled` |
+| An agent | MCP tools, in Python and TypeScript |
+| A button or form | React handlers such as `onClick={save}`, when they lead to another part of the system |
+
+When none of these exist, functions that nothing calls are listed as a best guess. Commands and tools built in other ways are missed for now.
 
 ### Finding your way
 
@@ -821,7 +834,7 @@ The images in `docs/img` and `site/assets` are generated, not hand-made:
 ```sh
 npm run build && npm run demo:build
 npm i -D playwright && npx playwright install chromium   # once; not a project dependency
-npm run screenshots          # serves the shop demo and captures map.png, hero-light.png, hero-dark.png
+npm run screenshots          # serves the shop demo and writes every image, in both folders
 ```
 
 To capture your own graph, serve it and pass the URL: `node scripts/screenshots.mjs http://127.0.0.1:4321/`. You can also take a screenshot in the browser: the toolbar's fit-view button and the theme toggle give clean framing in both themes.
