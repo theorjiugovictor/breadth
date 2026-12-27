@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { FlowNode } from "@breadth/schema";
 import type { View, ViewEdge, ViewNode } from "../graph/view";
 
-export type ArchitectTool = "select" | "wire" | "invariant" | "remove";
+export type ArchitectTool = "select" | "wire" | "invariant" | "guard" | "remove";
 
 interface Props {
   view: View;

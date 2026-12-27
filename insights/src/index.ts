@@ -53,6 +53,7 @@ export {
   resolveOntologyTargets,
   resolveTargets,
   evaluateInvariants,
+  checkInvariants,
   violationsToChanges,
   searchConcepts,
   draftOntology,
@@ -62,6 +63,8 @@ export {
   type CertifiedInvariant,
   type BreadthOntology,
   type InvariantViolation,
+  type UncheckedInvariant,
+  type InvariantEvalResult,
 } from "./ontology.js";
 export {
   TARGET_PLAN_SCHEMA,
@@ -71,12 +74,29 @@ export {
   applyTargetPlan,
   checkConvergence,
   renderAgentBrief,
+  matchProposedNode,
+  wireKind,
+  isApproved,
+  type Author,
+  type PlanQuestion,
   type ProposedNode,
   type ProposedEdge,
   type TargetPlan,
   type ConvergenceItem,
   type ConvergenceReport,
 } from "./architect.js";
+export {
+  applySketch,
+  ghostNode,
+  mergePlans,
+  validateTargetPlan,
+  sketchPrompt,
+  parseSketchReply,
+  SKETCH_SYSTEM,
+  COMPONENT_LAYER,
+  type SketchEdit,
+  type SketchResult,
+} from "./sketch.js";
 export { behaviourUnits, serviceFingerprint, type Unit } from "./units.js";
 export { staleEvidence } from "./rules/evidence-status.js";
 export { checkSpec, type SpecHints } from "./spec.js";

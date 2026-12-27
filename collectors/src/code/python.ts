@@ -1,7 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import type { Port } from "@breadth/schema";
 import { emptyModel, type Def, type FileModel } from "./model.js";
-import { argIdentifiers, calleeParts, collectConstants, fingerprint, firstLine, namedArgs, stringLiteral, truncate, typeParts } from "./util.js";
+import { argIdentifiers, calleeParts, collectConstants, fingerprint, firstLine, namedArgs, runsConditionally, stringLiteral, truncate, typeParts } from "./util.js";
 
 const LOOPS = new Set([
   "for_statement",
@@ -225,12 +225,8 @@ export function extractPython(path: string, root: Node): FileModel {
       }
     }
 
-    const nextCtx = LOOPS.has(node.type)
-      ? { ...ctx, inLoop: true }
-      : CONDITIONALS.has(node.type)
-        ? { ...ctx, conditional: true }
-        : ctx;
-    visitChildren(node, nextCtx);
+    const nextCtx = LOOPS.has(node.type) ? { ...ctx, inLoop: true } : ctx;
+    for (const c of node.namedChildren) if (c) visit(c, runsConditionally(node, c, CONDITIONALS) ? { ...nextCtx, conditional: true } : nextCtx);
   };
 
   const visitChildren = (node: Node, ctx: Ctx) => {

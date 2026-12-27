@@ -11,7 +11,7 @@ import {
 } from "@breadth/schema";
 import { sensitivePorts } from "./rules/infra-posture.js";
 import { buildInsightProjection, diffInsightProjections, type InsightProjectionDiff } from "./projection.js";
-import { evaluateInvariants, violationsToChanges, type BreadthOntology } from "./ontology.js";
+import { checkInvariants, violationsToChanges, type BreadthOntology } from "./ontology.js";
 
 /**
  * What changed in behaviour between two versions of a graph, in the words a reviewer
@@ -28,7 +28,7 @@ const SEV = { high: 0, medium: 1, low: 2 } as const;
 /** Module-level values in tests are fixtures, not shared state. */
 const TEST_FILE = /(^|\/)(tests?|__tests__|spec)\/|(\.|_)(test|spec)\.[jt]sx?$|(^|\/)test_[^/]+\.py$|_test\.(py|go)$/;
 
-const KIND_ORDER = ["invariant-violation", "internet-exposed", "public", "destroy", "encryption-off", "iam-broad", "safety-off", "removed-safeguard", "removed-in-use", "datastore-write", "external-call", "loop-io", "signature", "endpoint-removed", "service-removed", "endpoint-added", "service-added", "datastore-added", "external-added"];
+const KIND_ORDER = ["invariant-violation", "invariant-unchecked", "internet-exposed", "public", "destroy", "encryption-off", "iam-broad", "safety-off", "removed-safeguard", "removed-in-use", "datastore-write", "external-call", "loop-io", "signature", "endpoint-removed", "service-removed", "endpoint-added", "service-added", "datastore-added", "external-added"];
 const order = (k: string) => {
   const i = KIND_ORDER.indexOf(k);
   return i < 0 ? KIND_ORDER.length : i;
@@ -319,7 +319,13 @@ export function describeChanges(before: FlowGraph, after: FlowGraph, refs: Descr
 
   // Certified invariants (if a breadth.ontology.json is supplied).
   if (refs.ontology) {
-    for (const v of violationsToChanges(evaluateInvariants(after, refs.ontology))) push(v);
+    const now = checkInvariants(after, refs.ontology);
+    for (const v of violationsToChanges(now.violations)) push(v);
+    // A rule that this change stopped from being checked (its function was renamed or removed).
+    if (now.unchecked.length) {
+      const already = new Set(checkInvariants(before, refs.ontology).unchecked.map((u) => u.invariantId));
+      for (const u of now.unchecked) if (!already.has(u.invariantId)) push({ kind: "invariant-unchecked", severity: u.severity, text: u.text, nodes: [] });
+    }
   }
 
   // De-duplicate (a write can surface as both an edge and a new datastore) and rank.

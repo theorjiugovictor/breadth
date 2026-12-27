@@ -441,23 +441,28 @@ The **breadth live** extension sends unsaved editor buffers to `breadth watch` (
 | `breadth_impact` | Everything that depends on a node, up to N hops, and the endpoints it is reachable from |
 | `breadth_requirements` | The spec requirements a node implements or verifies, with scenarios, success criteria, tests and evidence; or every open spec change. One line for repositories without specs |
 | `breadth_insights` | Findings, optionally for one file or folder |
-| `breadth_target_plan` | The plan staged in [Architect mode](#architect-mode-plan-a-change-before-it-is-built), what is already built and what remains |
+| `breadth_target_plan` | The sketch from [Architect mode](#architect-mode-plan-a-change-before-it-is-built): whether it is approved, your answers, what is already built and what remains |
+| `breadth_sketch` | Draws on that sketch: components, wires, removals, rules and questions for you |
 | `breadth_ontology` | The concepts and rules in [`breadth.ontology.json`](#ontology-name-the-concepts-and-certify-the-rules), and which certified rules are broken now |
 
 MCP does not replace hooks. An MCP server hears from the agent only when the agent decides to call a tool, so it cannot observe edits; hooks and file watching capture those. What MCP adds is the other direction: the agent can use the graph instead of reading every file, and can say what it is doing. When `breadth watch` is running, the tools read its live graph. Otherwise they scan the project themselves.
 
 ## Architect mode: plan a change before it is built
 
-The other views show what the code does now. Architect mode shows what you want it to become. You sketch the change on a 3D view of the graph, and your coding agent reads that sketch as a plan.
+The other views show what the code does now. Architect mode holds a sketch of what it should become. You and your coding agent draw on the same sketch, and nothing is built until you approve it.
 
 1. Run `breadth watch` and choose **Architect 3D** in the top bar.
-2. Add a component (cache or database, queue, guard, service, external API), **Wire** two nodes, mark a node to **Remove**, or pin an **Invariant** (a node that another node must reach).
-3. Press **Send to Agent**. The plan is saved to `.breadth/target-plan.json` and a written brief is copied to your clipboard.
-4. An agent connected through [MCP](#mcp-the-graph-as-tools-for-the-agent) reads the plan with `breadth_target_plan`, builds it, and calls the tool again to see what remains.
+2. Write what you want to change. Then draw it yourself, let the agent draw first, or do both:
+   - **By hand:** add a component, **Wire** two nodes, mark a node to **Remove**, or pin a rule with **Must reach** and **Must be guarded**.
+   - **Ask my agent to draw** copies a prompt for your coding agent, which draws on the sketch through [MCP](#mcp-the-graph-as-tools-for-the-agent). With an [LLM configured](#llm-features-off-by-default) the button is **Draft with AI** and draws directly.
+3. Keep, change or remove what the agent suggested (marked **agent**), and answer its questions.
+4. Press **Approve and send**, and tell your agent to build the approved plan. It reads the plan with `breadth_target_plan`, builds it, and calls the tool again to see what remains.
+
+The sketch is saved as you draw, in `.breadth/target-plan.json`. If you and the agent edit at the same moment, both edits are kept. Any edit after an approval turns the sketch back into a draft. An agent cannot approve a sketch through MCP, and the tools tell it not to build a draft, but that is an instruction to the agent and not a lock on your files.
 
 The code stays the source of truth. Architect mode never edits it.
 
-**Plan completion** is the percentage of planned additions and removals that breadth finds in the scanned code. If 3 of 4 items are there, it shows 75%. It checks structure only: it does not say that the code is correct or tested. Broken invariants are listed separately, so a plan is finished when it reaches 100% with no violations.
+**Plan completion** is the percentage of planned additions and removals that breadth finds in the scanned code. If 3 of 4 items are there, it shows 75%. It checks structure only: it does not say that the code is correct or tested. Broken rules are listed separately, so a plan is finished when it reaches 100% with no violations and no rule left unchecked.
 
 ## Ontology: name the concepts and certify the rules
 
@@ -468,7 +473,7 @@ The code stays the source of truth. Architect mode never edits it.
 
 ```sh
 breadth ontology draft          # scans the code and writes a first draft
-breadth ontology check          # checks the certified rules; exits with code 2 on a high-severity violation
+breadth ontology check          # checks the certified rules; exits with code 2 if a high-severity rule is broken or cannot be checked
 ```
 
 Everything in the draft has `"status": "draft"` and is not enforced. Read each rule and change its status to `"certified"` when you agree with it. From then on, a broken rule also appears in `breadth diff`, in the pull request comment and in the MCP tools.
@@ -476,27 +481,30 @@ Everything in the draft has `"status": "draft"` and is not enforced. Read each r
 | Rule | Meaning |
 | --- | --- |
 | `must_traverse` | `from` must be able to reach `through`, for example `charge` must reach the fraud check |
+| `must_be_guarded` | Every call path to `target` must call `by` on the way, for example no Stripe charge without the fraud check. Add `from` to look at one starting point only |
 | `must_not_call` | `from` must not reach `target`, directly or through other nodes |
 | `must_not_reach_external` | `from` must not reach an external API, except those in `allow` |
 
 ```json
 {
-  "id": "inv:charge-requires-risk-score",
-  "name": "charge requires risk_score",
-  "description": "A payment must be scored for fraud.",
+  "id": "inv:no-charge-without-fraud-check",
+  "name": "no charge without a fraud check",
+  "description": "Money only moves after the payment is scored.",
   "severity": "high",
   "rule": {
-    "type": "must_traverse",
-    "from": "code:fn:services/payments/app/main.py#charge",
-    "through": "code:fn:services/payments/app/fraud.py#risk_score"
+    "type": "must_be_guarded",
+    "target": "code:fn:services/payments/app/stripe_client.py#create_charge",
+    "by": "code:fn:services/payments/app/fraud.py#risk_score"
   },
   "status": "certified"
 }
 ```
 
-Use node ids in rules, as the draft does. A plain name also works, but it matches every node with that name, so it can report a problem that is not there.
+A rule about a service, module or file covers the functions inside it. You can use a node id, the end of an id (`fraud.py#risk_score`) or a plain name. A name that matches several nodes is not guessed.
 
-Two limits to know about. `must_traverse` proves that a path to the check exists, not that every path goes through it. A rule whose `from` node is no longer in the graph is skipped, so update the file when you rename code.
+**A rule that cannot be checked is not a pass.** When a rule names something that is missing or ambiguous, `breadth ontology check` lists it with a `?` and counts it as a failure at its severity. `breadth diff` reports it when the change is what caused it, for example by renaming the function.
+
+`must_traverse` proves that a path to the check exists. `must_be_guarded` looks for a path without it, so it is the one to use for safety checks. It has limits too: it does not see the order of calls inside one function, whether the result of the check is used, or dynamic calls that a scan cannot follow. A check that runs only in some branch does not count.
 
 ## CLI
 

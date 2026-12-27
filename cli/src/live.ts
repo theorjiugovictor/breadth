@@ -337,6 +337,11 @@ export class LiveSession {
     req.on("close", () => this.clients.delete(res));
   }
 
+  /** Tell every open browser about something other than the graph (the shared sketch). */
+  publish(name: string, data: unknown) {
+    this.send(event(name, data));
+  }
+
   private send(chunk: string) {
     for (const c of this.clients) c.write(chunk);
   }

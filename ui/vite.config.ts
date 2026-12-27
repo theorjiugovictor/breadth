@@ -29,6 +29,8 @@ export default defineConfig(({ mode }) => ({
       output: {
         manualChunks: {
           vendor: ["react", "react-dom", "@xyflow/react", "elkjs"],
+          // Vite's import parser gives up on the main chunk when this is folded into it ("Parse error @:1:1").
+          validator: ["ajv/dist/2020.js"],
         },
       },
     },

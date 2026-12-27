@@ -4,7 +4,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { FlowGraph } from "@breadth/schema";
-import { checkConvergence, renderAgentBrief, TARGET_PLAN_FILE, TARGET_PLAN_SCHEMA, type TargetPlan } from "@breadth/insights";
+import { applySketch, checkConvergence, emptyTargetPlan, parseSketchReply, renderAgentBrief, SKETCH_SYSTEM, sketchPrompt, TARGET_PLAN_FILE, validateTargetPlan, type TargetPlan } from "@breadth/insights";
 import { loadOntology } from "./config.js";
 import { EXPLAIN_SYSTEM, explainPrompt, noneProvider, type LLMProvider } from "./llm/provider.js";
 import type { LiveSession } from "./live.js";
@@ -39,6 +39,8 @@ export interface ServeOptions {
   host: string;
   open: boolean;
   llm?: LLMProvider;
+  /** The built UI (default: found next to the CLI). */
+  uiDir?: string;
 }
 
 /**
@@ -66,7 +68,7 @@ async function readBody(req: IncomingMessage, limit = 256_000): Promise<string> 
 
 /** Serve the UI and the graph on localhost only. */
 export async function serve(opts: ServeOptions): Promise<string> {
-  const uiDir = findUiDir();
+  const uiDir = opts.uiDir ?? findUiDir();
   const graphPath = opts.graphFile ? path.resolve(opts.graphFile) : undefined;
   if (graphPath && !existsSync(graphPath)) throw new Error(`graph file not found: ${opts.graphFile}`);
   const llm = opts.llm ?? noneProvider;
@@ -81,11 +83,23 @@ export async function serve(opts: ServeOptions): Promise<string> {
     if (!f || !existsSync(f)) return null;
     try {
       const raw = JSON.parse(readFileSync(f, "utf8")) as TargetPlan;
-      return raw?.schema === TARGET_PLAN_SCHEMA ? raw : null;
+      return validateTargetPlan(raw).length ? null : raw;
     } catch {
       return null;
     }
   })();
+  let planRev = activePlan?.rev ?? 0;
+  const savePlan = <T extends TargetPlan | null>(plan: T): T => {
+    const saved = (plan && { ...plan, rev: ++planRev }) as T;
+    activePlan = saved;
+    const f = planFile();
+    if (f && saved) {
+      mkdirSync(path.dirname(f), { recursive: true });
+      writeFileSync(f, JSON.stringify(saved, null, 2) + "\n");
+    } else if (f && existsSync(f)) rmSync(f, { force: true });
+    opts.live?.publish("plan", { plan: saved });
+    return saved;
+  };
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
@@ -102,6 +116,7 @@ export async function serve(opts: ServeOptions): Promise<string> {
             live: !!opts.live,
             version: opts.live?.version ?? 0,
             target: opts.live?.target,
+            root: planRoot(),
             llm: llm === noneProvider ? null : { name: llm.name, remote: llm.remote },
           });
         case "/api/source":
@@ -131,26 +146,36 @@ export async function serve(opts: ServeOptions): Promise<string> {
           if (req.method === "POST") {
             if (req.headers[LOCAL_HEADER] !== "1") return json(res, 403, { error: `missing ${LOCAL_HEADER} header` });
             const raw = JSON.parse(await readBody(req, 1_000_000)) as TargetPlan;
-            if (!raw || raw.schema !== TARGET_PLAN_SCHEMA) return json(res, 400, { error: `invalid plan schema (expected ${TARGET_PLAN_SCHEMA})` });
-            activePlan = raw;
-            const f = planFile();
-            if (f) {
-              mkdirSync(path.dirname(f), { recursive: true });
-              writeFileSync(f, JSON.stringify(raw, null, 2) + "\n");
-            }
-            const convergence = checkConvergence(currentGraph(), activePlan, ont);
-            return json(res, 200, { ok: true, plan: activePlan, convergence, brief: renderAgentBrief(activePlan, convergence) });
+            const errors = validateTargetPlan(raw);
+            if (errors.length) return json(res, 400, { error: errors.join("; ") });
+            // Someone else saved since this copy was read: the sender merges and tries again.
+            if (activePlan && (raw.rev ?? 0) !== (activePlan.rev ?? 0)) return json(res, 409, { error: "the sketch changed", plan: activePlan });
+            const saved = savePlan(raw);
+            const convergence = checkConvergence(currentGraph(), saved, ont);
+            return json(res, 200, { ok: true, plan: saved, convergence, brief: renderAgentBrief(saved, convergence) });
           }
           if (req.method === "DELETE") {
             if (req.headers[LOCAL_HEADER] !== "1") return json(res, 403, { error: `missing ${LOCAL_HEADER} header` });
-            activePlan = null;
-            const f = planFile();
-            if (f && existsSync(f)) rmSync(f, { force: true });
+            savePlan(null);
             return json(res, 200, { ok: true });
           }
           if (!activePlan) return json(res, 200, { plan: null, convergence: null });
           const convergence = checkConvergence(currentGraph(), activePlan, ont);
           return json(res, 200, { plan: activePlan, convergence, brief: renderAgentBrief(activePlan, convergence) });
+        }
+        case "/api/plan/draft": {
+          // "Draft with AI": the configured model proposes edits, the person keeps or drops them.
+          if (req.method !== "POST") return json(res, 405, { error: "POST only" });
+          if (req.headers[LOCAL_HEADER] !== "1") return json(res, 403, { error: `missing ${LOCAL_HEADER} header` });
+          if (llm === noneProvider) return json(res, 400, { error: "no LLM provider configured (see `breadth llm providers`)" });
+          const request = String((JSON.parse(await readBody(req)) as { request?: unknown }).request ?? "").trim();
+          if (!request) return json(res, 400, { error: "say what you want first" });
+          const reply = await llm.complete({ system: SKETCH_SYSTEM, prompt: sketchPrompt(currentGraph(), activePlan ?? emptyTargetPlan(), request), maxTokens: 2500 });
+          const edit = parseSketchReply(reply ?? "");
+          if (!edit) return json(res, 502, { error: `${llm.name} did not answer with a sketch` });
+          // Applied to the sketch as it is now: the person may have kept drawing meanwhile.
+          const r = applySketch(activePlan ?? emptyTargetPlan(), currentGraph(), edit, "agent");
+          return json(res, 200, { plan: r.applied.length ? savePlan(r.plan) : activePlan, applied: r.applied, problems: r.problems });
         }
         case "/api/explain": {
           if (req.headers[LOCAL_HEADER] !== "1") return json(res, 403, { error: `missing ${LOCAL_HEADER} header` });
