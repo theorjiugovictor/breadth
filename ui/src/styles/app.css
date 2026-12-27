@@ -1817,3 +1817,16 @@ pre,
 .journey-now .journey-when {
   font-weight: 400;
 }
+.journey-more {
+  padding: 6px 8px;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.journey-more:hover {
+  text-decoration: underline;
+}

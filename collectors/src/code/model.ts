@@ -46,6 +46,8 @@ export interface CallSite {
   receiver?: string[];
   /** Plain identifiers passed as arguments (route handlers, callbacks). */
   argNames?: string[];
+  /** The function written in place as the last argument, when it got a definition of its own. */
+  inline?: string;
   /** Inside a try block (or a promise chain ending in .catch). */
   guarded?: boolean;
   /** Named arguments that name something (see util.namedArgs): Bucket, TableName, QueueUrl... */
@@ -79,6 +81,19 @@ export interface GlobalAccess {
   line: number;
 }
 
+/** A place where somebody or something outside the code starts it (see entries.ts). */
+export interface Entry {
+  kind: "command" | "job" | "tool" | "action";
+  /** As the outside knows it: "scan", "breadth_find", "approve". */
+  name: string;
+  /** The function that runs, by its place in this file... */
+  qual?: string;
+  orQual?: string;
+  /** ...or by the name used for it in `from`. */
+  ref?: string;
+  from: string;
+}
+
 export interface FileModel {
   path: string;
   lang: Lang;
@@ -96,9 +111,10 @@ export interface FileModel {
   valueRefs: string[];
   /** Variables assigned a literal or an environment variable ("env:NAME"), for resolving arguments. */
   constants?: Record<string, string>;
+  entries: Entry[];
   lines: number;
 }
 
 export function emptyModel(path: string, lang: Lang): FileModel {
-  return { path, lang, defs: [], calls: [], imports: [], globals: [], globalAccess: [], exports: [], attrTypes: {}, valueRefs: [], lines: 0 };
+  return { path, lang, defs: [], calls: [], imports: [], globals: [], globalAccess: [], exports: [], attrTypes: {}, valueRefs: [], entries: [], lines: 0 };
 }

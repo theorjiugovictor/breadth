@@ -31,7 +31,7 @@ export const deadCode: Rule = {
       const m = n.metadata ?? {};
       // nested helpers and closures are usually returned or passed along; leave them to linters
       if (n.parent && ctx.node(n.parent)?.kind === "function") continue;
-      if (m.referenced || m.nameCalled || (Array.isArray(m.decorators) && m.decorators.length) || ENTRY_NAMES.test(n.name) || /^__\w+__$/.test(n.name)) continue;
+      if (m.referenced || m.nameCalled || (Array.isArray(m.decorators) && m.decorators.length) || Array.isArray(m.entries) || ENTRY_NAMES.test(n.name) || /^__\w+__$/.test(n.name)) continue;
       if (n.source?.file && TEST_FILE.test(n.source.file)) continue;
       if (/^test/i.test(n.name) || /^[A-Z]/.test(n.name)) continue; // tests, React components / constructors
       const callers = (ctx.in.get(n.id) ?? []).filter((e) => USES.has(e.kind) && e.from.node !== n.id);

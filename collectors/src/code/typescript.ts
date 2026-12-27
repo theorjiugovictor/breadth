@@ -1,8 +1,9 @@
 import type { Node } from "web-tree-sitter";
 import type { Port } from "@breadth/schema";
-import { emptyModel, type Def, type FileModel, type Lang } from "./model.js";
+import { emptyModel, type Def, type Entry, type FileModel, type Lang } from "./model.js";
 import { argIdentifiers, calleeParts, collectConstants, fingerprint, firstLine, namedArgs, runsConditionally, stringLiteral, truncate, typeParts } from "./util.js";
 import { MIN_FINGERPRINT } from "./python.js";
+import { commandName, isAction, isRealCommand, isToolCall, picksCommand } from "./entries.js";
 
 const LOOPS = new Set(["for_statement", "for_in_statement", "while_statement", "do_statement"]);
 const CONDITIONALS = new Set(["if_statement", "else_clause", "ternary_expression", "switch_case", "switch_default", "catch_clause"]);
@@ -54,8 +55,83 @@ export function extractTypeScript(path: string, root: Node, lang: Lang): FileMod
 
   const addDef = (def: Def) => m.defs.push(def);
 
+  /** A function without a name of its own that something outside starts: name it after what starts it. */
+  const visitEntry = (fn: Node, kind: Entry["kind"], name: string, ctx: Ctx) => {
+    const id = `${kind}:${name}`;
+    const qual = ctx.def ? `${ctx.def}.${id}` : id;
+    if (m.defs.some((d) => d.qual === qual)) return visitChildren(fn, ctx);
+    visitFunction(fn, name, ctx, "function", undefined, [], id);
+    exported.add(id);
+    valueRefs.add(name);
+    m.entries.push({ kind, name, qual, from: ctx.def });
+  };
+
+  /** What a call registers with its last argument: server.tool("x", fn), program.command("x").action(fn), cron.schedule(t, fn). */
+  const registers = (fn: Node, parts: string[], args: Node | null): { kind: Entry["kind"]; name: string } | undefined => {
+    const first = args?.namedChildren[0];
+    const lit = first ? stringLiteral(first) : undefined;
+    if (lit && parts.length > 1 && isToolCall(parts)) return { kind: "tool", name: lit };
+    if (parts.length > 1 && parts[parts.length - 1] === "schedule" && /cron/i.test(parts[0])) return { kind: "job", name: `job at ${lit ?? "a set time"}` };
+    if (fn.type !== "member_expression") return undefined;
+    const prop = fn.childForFieldName("property")?.text;
+    // yargs: .command("scan <path>", "description", builder, handler)
+    if (prop === "command" && lit && (args?.namedChildren.length ?? 0) >= 3) return { kind: "command", name: commandName(lit) };
+    if (prop !== "action") return undefined;
+    for (let n = fn.childForFieldName("object"); n; ) {
+      const callee: Node | null = n.type === "call_expression" ? n.childForFieldName("function") : null;
+      if (callee?.type !== "member_expression") return undefined;
+      const arg = n.childForFieldName("arguments")?.namedChildren[0];
+      const name = callee.childForFieldName("property")?.text === "command" && arg ? stringLiteral(arg) : undefined;
+      if (name) return { kind: "command", name: commandName(name) };
+      n = callee.childForFieldName("object");
+    }
+    return undefined;
+  };
+
   const visit = (node: Node, ctx: Ctx) => {
     switch (node.type) {
+      case "object": {
+        // { name: "find", inputSchema: {...}, run(args) {...} }: a tool that an agent can call
+        const key = (p: Node | null) => (p?.type === "pair" ? p.childForFieldName("key")?.text : p?.type === "method_definition" ? p.childForFieldName("name")?.text : undefined)?.replace(/["']/g, "");
+        const name = node.namedChildren.find((p) => p?.type === "pair" && key(p) === "name")?.childForFieldName("value");
+        const lit = name ? stringLiteral(name) : undefined;
+        if (!lit || !node.namedChildren.some((p) => /^(inputSchema|input_schema|parameters)$/.test(key(p) ?? ""))) break;
+        for (const p of node.namedChildren) {
+          if (!p) continue;
+          const value = p.type === "method_definition" ? p : p.childForFieldName("value");
+          if (value && /^(run|execute|handler|call|invoke)$/.test(key(p) ?? "") && (p.type === "method_definition" || FUNCTION_VALUES.has(value.type))) visitEntry(value, "tool", lit, ctx);
+          else visit(p, ctx);
+        }
+        return;
+      }
+      case "jsx_attribute": {
+        const attr = node.namedChildren[0]?.text ?? "";
+        const value = node.namedChildren[1]?.type === "jsx_expression" ? node.namedChildren[1].namedChildren[0] : undefined;
+        if (value && isAction(attr)) {
+          // onClick={save} or onClick={() => save(x)}
+          const body = value.type === "arrow_function" ? value.childForFieldName("body") : undefined;
+          const callee = body?.type === "call_expression" ? body.childForFieldName("function") : value;
+          if (callee?.type === "identifier") m.entries.push({ kind: "action", name: callee.text, ref: callee.text, from: ctx.def });
+        }
+        break;
+      }
+      case "switch_statement": {
+        const value = node.childForFieldName("value")?.text.replace(/^\(|\)$/g, "") ?? "";
+        const cases = node.childForFieldName("body")?.namedChildren ?? [];
+        if (!picksCommand(value) || cases.length < 2) break;
+        let names: string[] = [];
+        for (const c of cases) {
+          const v = c?.type === "switch_case" ? c.childForFieldName("value") : undefined;
+          const lit = v ? stringLiteral(v) : undefined;
+          if (lit && isRealCommand(lit)) names.push(lit);
+          const body = c?.namedChildren.filter((x) => x && x.id !== v?.id) ?? [];
+          if (!body.length) continue; // falls through to the next case
+          const call = body.flatMap((x) => (x!.type === "call_expression" ? [x!] : x!.descendantsOfType("call_expression"))).find((x) => x?.childForFieldName("function")?.type === "identifier");
+          if (call && names.length) m.entries.push({ kind: "command", name: names.reduce((a, b) => (b.length > a.length ? b : a)), ref: call.childForFieldName("function")!.text, from: ctx.def });
+          names = [];
+        }
+        break;
+      }
       case "import_statement": {
         if (!ctx.def) {
           for (const id of node.descendantsOfType(["identifier"])) if (id) importedNames.add(id.text);
@@ -207,6 +283,7 @@ export function extractTypeScript(path: string, root: Node, lang: Lang): FileMod
         const args = node.childForFieldName("arguments");
         if (fn) {
           const parts = calleeParts(fn, "member_expression", "object", "property");
+          const at = m.calls.length;
           if (parts.length && parts[0] !== "require") {
             const first = args?.namedChildren[0];
             m.calls.push({
@@ -230,6 +307,28 @@ export function extractTypeScript(path: string, root: Node, lang: Lang): FileMod
           if (fn.type !== "identifier") visit(fn, catches ? { ...ctx, guarded: true } : ctx);
           // Callbacks passed to .map/.forEach/... run in a loop.
           const iterating = parts.length > 1 && ITERATING_METHODS.has(parts[parts.length - 1]);
+          const last = args?.namedChildren[args.namedChildren.length - 1];
+          // app.post("/orders", async (req, res) => {...}): the handler, not the whole file, serves the route
+          const route = args?.namedChildren[0] ? stringLiteral(args.namedChildren[0]) : undefined;
+          if (last && FUNCTION_VALUES.has(last.type) && parts.length === 2 && route?.startsWith("/") && /^(get|post|put|patch|delete|all)$/.test(parts[1])) {
+            const name = `${parts[1] === "all" ? "*" : parts[1].toUpperCase()} ${route}`;
+            const qual = ctx.def ? `${ctx.def}.route:${name}` : `route:${name}`;
+            if (!m.defs.some((d) => d.qual === qual)) {
+              m.calls[at].inline = qual;
+              for (const a of args!.namedChildren) if (a && a.id !== last.id) visit(a, ctx);
+              visitFunction(last, name, ctx, "function", undefined, [], `route:${name}`);
+              exported.add(`route:${name}`);
+              return;
+            }
+          }
+          const entry = last && (FUNCTION_VALUES.has(last.type) || last.type === "identifier") ? registers(fn, parts, args) : undefined;
+          if (entry && last!.type === "identifier") {
+            if (entry.kind === "command") m.entries.push({ ...entry, ref: last!.text, from: ctx.def });
+          } else if (entry) {
+            for (const a of args!.namedChildren) if (a && a.id !== last!.id) visit(a, ctx);
+            visitEntry(last!, entry.kind, entry.name, ctx);
+            return;
+          }
           if (args) visitChildren(args, iterating ? { ...ctx, inLoop: true } : ctx);
         }
         return;
@@ -239,7 +338,7 @@ export function extractTypeScript(path: string, root: Node, lang: Lang): FileMod
         const args = node.childForFieldName("arguments");
         if (ctor) {
           const parts = calleeParts(ctor, "member_expression", "object", "property");
-          if (parts.length) m.calls.push({ from: ctx.def, parts, line: node.startPosition.row + 1, inLoop: ctx.inLoop, conditional: ctx.conditional, isNew: true, kwargs: namedArgs(args) });
+          if (parts.length) m.calls.push({ from: ctx.def, parts, line: node.startPosition.row + 1, inLoop: ctx.inLoop, conditional: ctx.conditional, isNew: true, argNames: argIdentifiers(args), kwargs: namedArgs(args) });
         }
         if (args) visitChildren(args, ctx);
         return;
@@ -321,8 +420,8 @@ export function extractTypeScript(path: string, root: Node, lang: Lang): FileMod
     for (const c of node.namedChildren) if (c) visit(c, ctx);
   };
 
-  const visitFunction = (fn: Node, name: string, ctx: Ctx, type: "function" | "method", declNode?: Node, decorators: string[] = []) => {
-    const qual = ctx.def ? `${ctx.def}.${name}` : name;
+  const visitFunction = (fn: Node, name: string, ctx: Ctx, type: "function" | "method", declNode?: Node, decorators: string[] = [], id = name) => {
+    const qual = ctx.def ? `${ctx.def}.${id}` : id;
     const paramsNode = fn.childForFieldName("parameters") ?? fn.childForFieldName("parameter");
     const params = paramsNode ? parseParams(paramsNode) : [];
     // closures see the enclosing function's variables
