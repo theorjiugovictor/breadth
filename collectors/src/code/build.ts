@@ -13,6 +13,7 @@ import {
   sqlLabel,
   type PackageClass,
 } from "./known.js";
+import { localPackagePaths, type LocalPackage } from "./packages.js";
 
 const CLOUD_KIND: Record<AwsService, FlowNode["kind"]> = { s3: "datastore", dynamodb: "datastore", sqs: "queue", sns: "queue", kinesis: "queue", secretsmanager: "infra_resource", lambda: "external_api" };
 
@@ -42,6 +43,8 @@ export interface BuildInput {
   includeExternal?: boolean;
   /** Services declared in .proto files (gRPC). */
   protos?: ProtoService[];
+  /** Packages defined in this repository (workspaces). */
+  packages?: LocalPackage[];
 }
 
 type Target =
@@ -212,6 +215,10 @@ export function buildGraph(input: BuildInput): FlowGraph {
         }
       }
     }
+    for (const candidate of localPackagePaths(input.packages ?? [], spec) ?? []) {
+      const p = resolveJsPath(candidate, byPath);
+      if (p) return { file: p };
+    }
     return { external: packageName(spec, from.lang) };
   };
 
@@ -349,6 +356,22 @@ export function buildGraph(input: BuildInput): FlowGraph {
     return undefined;
   };
 
+  /** The folder of the deployable unit or package that a file belongs to. */
+  const unitOf = (file: string): string => {
+    let d = posix.dirname(file);
+    while (d !== "." && d !== "" && !manifestDirs.has(d)) d = posix.dirname(d);
+    return d;
+  };
+  /** Code in another service cannot be called in-process, unless this file imports from there. */
+  const withinReach = (from: FileModel, file: string): boolean => {
+    const unit = unitOf(file);
+    if (unitOf(from.path) === unit) return true;
+    return from.imports.some((b) => {
+      const m = resolveModule(from, b.module);
+      return !!m && "file" in m && unitOf(m.file) === unit;
+    });
+  };
+
   const resolveCall = (file: FileModel, c: CallSite): { target: Target; inferred?: boolean } | undefined => {
     const [head, ...rest] = c.parts;
     if ((head === "self" || head === "this" || head === "cls") && rest.length >= 1) {
@@ -382,7 +405,8 @@ export function buildGraph(input: BuildInput): FlowGraph {
     // Unknown receiver: guess by unique method name.
     const last = c.parts[c.parts.length - 1];
     const candidates = methodsByName.get(last);
-    if (candidates?.length === 1) return { target: candidates[0], inferred: true };
+    const only = candidates?.length === 1 ? candidates[0] : undefined;
+    if (only && (only.kind !== "def" || withinReach(file, only.file))) return { target: only, inferred: true };
     return undefined;
   };
 
@@ -614,8 +638,13 @@ export function buildGraph(input: BuildInput): FlowGraph {
       const goRoute = f.lang === "go" && c.parts.length === 2 && /^(HandleFunc|Handle)$/.test(c.parts[1]) ? c.firstArg?.match(/^(?:([A-Z]+)\s+)?(\/\S*)$/) : undefined;
       if (goRoute) {
         routeSites.add(c);
-        const id = addRoute(f, goRoute[1] ?? "*", goRoute[2], c.line, "go");
-        const handler = [...(c.argNames ?? [])].reverse().map((n) => resolveInScope(f, c.from, n.split(".")[0])).find((t) => t?.kind === "def");
+        const id = addRoute(f, goRoute[1] ?? c.kwargs?.httpMethod ?? "*", goRoute[2], c.line, "go");
+        // A function, or a method of a local value: svc.placeOrder, when the package has one method of that name.
+        const method = (n: string): Target | undefined => {
+          const own = n.includes(".") ? [f, ...siblings(f)].flatMap((x) => x.defs.filter((d) => d.type === "method" && d.name === n.split(".").pop()).map((d) => ({ kind: "def" as const, file: x.path, qual: d.qual }))) : [];
+          return own.length === 1 ? own[0] : undefined;
+        };
+        const handler = [...(c.argNames ?? [])].reverse().map((n) => method(n) ?? resolveInScope(f, c.from, n.split(".")[0])).find((t) => t?.kind === "def");
         addEdge("call", id, handler && handler.kind === "def" ? ids.def(handler.file, handler.qual) : fromNodeId(f, c.from), { line: c.line, file: f.path }, { protocol: "http" });
         continue;
       }

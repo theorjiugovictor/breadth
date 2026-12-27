@@ -39,14 +39,16 @@ export interface Positioned {
   height: number;
 }
 
+type Point = { x: number; y: number };
+export interface Layout {
+  nodes: Map<string, Positioned>;
+  /** Points a line has to pass so that it goes around the cards between its ends. */
+  routes: Map<string, Point[]>;
+}
+
 /** Left-to-right layered layout. */
-export async function layoutView(view: View): Promise<Map<string, Positioned>> {
+export async function layoutView(view: View): Promise<Layout> {
   const byId = new Map(view.nodes.map((n) => [n.id, n]));
-  const children = view.nodes.map((n) => ({
-    id: n.id,
-    width: CARD_WIDTH,
-    height: cardHeight(n),
-  }));
   // Flow edges (calls, events, data) decide the left-to-right order; structural edges and
   // edges to context nodes may be reversed first when ELK has to break cycles.
   const priority = (e: View["edges"][number]) => {
@@ -81,8 +83,18 @@ export async function layoutView(view: View): Promise<Map<string, Positioned>> {
       const reverse = reaches(e.target, e.source);
       if (reverse) link(e.target, e.source);
       else link(e.source, e.target);
-      return { id: e.id, sources: [reverse ? e.target : e.source], targets: [reverse ? e.source : e.target] };
+      return { id: e.id, sources: [reverse ? e.target : e.source], targets: [reverse ? e.source : e.target], reversed: reverse };
     });
+
+  // Stores and outside APIs belong on the right edge, where the eye finds them every time.
+  const leaves = new Set(edges.map((e) => e.sources[0]));
+  const last = (n: ViewNode) => (n.node.kind === "datastore" || n.node.kind === "external_api") && !leaves.has(n.id) && edges.some((e) => e.targets[0] === n.id);
+  const children = view.nodes.map((n) => ({
+    id: n.id,
+    width: CARD_WIDTH,
+    height: cardHeight(n),
+    ...(last(n) ? { layoutOptions: { "elk.layered.layering.layerConstraint": "LAST" } } : {}),
+  }));
 
   const res = await elk.layout({
     id: "root",
@@ -90,7 +102,9 @@ export async function layoutView(view: View): Promise<Map<string, Positioned>> {
       "elk.algorithm": "layered",
       "elk.direction": "RIGHT",
       "elk.spacing.nodeNode": "34",
-      "elk.layered.spacing.nodeNodeBetweenLayers": "110",
+      "elk.layered.spacing.nodeNodeBetweenLayers": view.overview ? "76" : "110",
+      "elk.edgeRouting": "POLYLINE",
+      "elk.spacing.edgeNode": "18",
       "elk.layered.spacing.edgeNodeBetweenLayers": "30",
       "elk.layered.nodePlacement.strategy": "BRANDES_KOEPF",
       "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
@@ -101,12 +115,22 @@ export async function layoutView(view: View): Promise<Map<string, Positioned>> {
       "elk.aspectRatio": "1.6",
     },
     children,
-    edges,
+    edges: edges.map(({ id, sources, targets }) => ({ id, sources, targets })),
   });
 
   const out = new Map<string, Positioned>();
   for (const c of res.children ?? []) {
     out.set(c.id, { id: c.id, x: c.x ?? 0, y: c.y ?? 0, width: c.width ?? CARD_WIDTH, height: c.height ?? HEAD });
   }
-  return out;
+  const reversed = new Set(edges.filter((e) => e.reversed).map((e) => e.id));
+  const routes = new Map<string, Point[]>();
+  for (const e of res.edges ?? []) {
+    const bends = (e as { sections?: { bendPoints?: Point[] }[] }).sections?.[0]?.bendPoints ?? [];
+    // One layer apart: nothing is in between and a plain curve looks better.
+    const [from, to] = [out.get(e.sources[0]), out.get(e.targets[0])];
+    if (!from || !to || bends.length < 1) continue;
+    const between = [...out.values()].some((n) => n !== from && n !== to && n.x > from.x + from.width && n.x + n.width < to.x);
+    if (between) routes.set(e.id, reversed.has(e.id) ? [...bends].reverse() : bends);
+  }
+  return { nodes: out, routes };
 }

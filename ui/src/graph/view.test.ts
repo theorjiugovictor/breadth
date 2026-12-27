@@ -65,3 +65,40 @@ describe("computeView", () => {
     expect(v.repOf("n299")).toBe(MORE_ID);
   });
 });
+
+describe("the first screen", async () => {
+  const { computeOverview, bundleEdges, lensShowing, lensHome, LENS } = await import("./view");
+  const { systemMap } = await import("@breadth/insights");
+  const n = (id: string, kind: any, layer: any = "code", parent?: string) => ({ id, name: id, kind, layer, parent });
+  const e = (from: string, to: string, kind: any, extra = {}) => ({ id: `${from}-${kind}-${to}`, from: { node: from }, to: { node: to }, kind, ...extra });
+  const g: any = {
+    version: "1.0",
+    nodes: [n("repo", "system"), n("a", "service", "code", "repo"), n("b", "service", "code", "repo"), n("fa", "function", "code", "a"), n("fb", "function", "code", "b"), n("db", "datastore", "runtime"), n("tf", "system", "infra"), n("vpc", "infra_resource", "infra", "tf"), n("spec", "artifact", "resilience")],
+    edges: [e("fa", "fb", "call", { label: "POST /x" }), e("a", "b", "network"), e("fb", "fa", "call"), e("fb", "db", "write"), e("db", "fb", "read"), e("spec", "fa", "depends_on", { relation: "verifies" })],
+  };
+  const index = buildIndex(g);
+
+  it("shows services and what they use, without folders, specs or infrastructure", () => {
+    const v = computeOverview(index, systemMap(g));
+    expect(v.nodes.map((x) => x.id).sort()).toEqual(["a", "b", "db"]);
+    expect(v.repOf("fa")).toBe("a");
+    expect(v.repOf("vpc")).toBeUndefined();
+    // Something selected elsewhere is brought in.
+    expect(computeOverview(index, systemMap(g), new Set(["vpc"])).repOf("vpc")).toBe("vpc");
+  });
+
+  it("draws one line between two cards, from user to store, and loses no edge", () => {
+    const lines = bundleEdges(computeOverview(index, systemMap(g)).edges);
+    expect(lines.map((x) => [x.source, x.target, !!x.both])).toEqual([["a", "b", true], ["b", "db", false]]);
+    expect(lines.flatMap((x) => x.edgeIds)).toHaveLength(5);
+    expect(lines[0]).toMatchObject({ kind: "call", label: "POST /x", count: 3 });
+  });
+
+  it("switches to a lens that shows what was asked for", () => {
+    const layers = new Set(LENS.system.layers);
+    expect(lensShowing(index, ["fa", "db"], "system", layers)).toBe("system");
+    expect(lensShowing(index, ["vpc"], "system", layers)).toBe("infra");
+    expect(lensShowing(index, ["fa", "spec"], "system", layers)).toBe("all");
+    expect(lensHome(index, "infra")).toBe("tf");
+  });
+});

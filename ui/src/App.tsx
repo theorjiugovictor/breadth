@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ReactFlowProvider } from "@xyflow/react";
 import { EDGE_KINDS, LAYERS, type FlowGraph, type Insight, type Severity } from "@breadth/schema";
-import { applySketch, applyTargetPlan, checkConvergence, renderAgentBrief, RULES, runInsights, withoutRemoved, type InvariantRule, type SketchEdit, type TargetPlan } from "@breadth/insights";
+import { applySketch, applyTargetPlan, checkConvergence, findJourneys, systemMap, renderAgentBrief, RULES, runInsights, withoutRemoved, type InvariantRule, type SketchEdit, type TargetPlan } from "@breadth/insights";
 import { useSketch } from "./plan";
+import { JourneyPlayer } from "./components/Journeys";
 import { ancestors, buildIndex, commonAncestor, defaultFocus, ROOT } from "./graph/model";
-import { computeView, MORE_ID, type Filters } from "./graph/view";
+import { computeView, MORE_ID, type Filters, computeOverview, bundleEdges, LENS, lensHome, lensShowing, type Lens } from "./graph/view";
 import { Canvas, type InsightHighlight, type TraceOverlay } from "./components/Canvas";
 import { Hologram3D, type ArchitectTool } from "./components/Hologram3D";
 import { ArchitectDock } from "./components/ArchitectDock";
@@ -223,12 +224,18 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
   const [wireFrom, setWireFrom] = useState<string>();
   const [autoRotate, setAutoRotate] = useState(true);
   const [syncStatus, setSyncStatus] = useState<{ text: string; bad?: boolean }>();
-  const [focus, setFocus] = useState(() => defaultFocus(buildIndex(graph)));
+  /** With recognisable parts, the first screen is the system itself; without, the highest useful level. */
+  const [lens, setLens] = useState<Lens>(() => (systemMap(graph).parts.size ? "system" : "all"));
+  const [focus, setFocus] = useState(() => (lens === "system" ? ROOT : defaultFocus(buildIndex(graph))));
   const effectiveGraph = useMemo(() => (sketch.empty ? graph : applyTargetPlan(graph, targetPlan, focus)), [graph, targetPlan, sketch.empty, focus]);
   const index = useMemo(() => buildIndex(effectiveGraph), [effectiveGraph]);
   const [selected, setSelected] = useState<string>();
   const [centerOn, setCenterOn] = useState<string>();
-  const [filters, setFilters] = useState<Filters>({ layers: new Set(LAYERS), edgeKinds: new Set(EDGE_KINDS) });
+  const [filters, setFilters] = useState<Filters>(() => ({ layers: new Set(lens === "system" ? LENS.system.layers : LAYERS), edgeKinds: new Set(EDGE_KINDS) }));
+  const system = useMemo(() => systemMap(effectiveGraph), [effectiveGraph]);
+  const journeys = useMemo(() => findJourneys(withoutRemoved(graph)), [graph]);
+  const [journeyId, setJourneyId] = useState<string>();
+  const [journeyStep, setJourneyStep] = useState(0);
   const [mode, setMode] = useState<"map" | "trace" | "architect">("map");
   const [execId, setExecId] = useState(index.executions[0]?.id);
   const [stepIdx, setStepIdx] = useState(0);
@@ -290,7 +297,27 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
     return m;
   }, [insights]);
 
-  const view = useMemo(() => computeView(index, focus, filters, undefined, pinned), [index, focus, filters, pinned]);
+  const overview = lens === "system" && focus === ROOT && system.parts.size > 0;
+  const view = useMemo(() => {
+    const v = overview ? computeOverview(index, system, pinned) : computeView(index, focus, filters, undefined, pinned);
+    return { ...v, edges: bundleEdges(v.edges) };
+  }, [overview, system, index, focus, filters, pinned]);
+  const lenses = useMemo(() => {
+    const layers = new Set(graph.nodes.map((n) => n.layer));
+    const has = (["infra", "delivery", "specs"] as const).filter((l) => layers.has(LENS[l].layers[0]));
+    return [...(system.parts.size ? (["system"] as const) : []), ...has, ...(has.length || !system.parts.size ? (["all"] as const) : [])];
+  }, [graph, system]);
+  const applyLens = useCallback((l: Lens) => {
+    setLens(l);
+    if (l !== "custom") setFilters((f) => ({ ...f, layers: new Set(LENS[l].layers) }));
+  }, []);
+  /** Something is about to be shown: switch the lens if the current one hides it. */
+  const ensureVisible = useCallback((ids: string[]) => {
+    const next = lensShowing(index, ids, lens, filters.layers);
+    if (next !== lens) applyLens(next);
+  }, [index, lens, filters.layers, applyLens]);
+  const journey = mode === "map" ? journeys.find((j) => j.id === journeyId) : undefined;
+  const jStep = journey && Math.min(journeyStep, journey.steps.length - 1);
   const exec = index.executions.find((x) => x.id === execId);
   const step = mode === "trace" ? exec?.steps[stepIdx] : undefined;
 
@@ -313,11 +340,12 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
     (id: string) => {
       const parent = index.nodes.get(id)?.parent;
       const level = parent && index.nodes.has(parent) ? parent : ROOT;
-      setFocus(level);
+      ensureVisible([id]);
+      setFocus(lens === "system" && (system.parts.has(id) || system.resources.has(id)) ? ROOT : level);
       setSelected(id);
       setCenterOn(id);
     },
-    [index],
+    [index, ensureVisible, lens, system],
   );
 
   const selectInsight = useCallback(
@@ -327,6 +355,8 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
       const i = insights.find((x) => x.id === id);
       if (!i) return;
       setMode("map");
+      setJourneyId(undefined);
+      ensureVisible(i.nodes);
       // Open the level that holds the subject; other involved nodes are pinned as context.
       const lca = commonAncestor(index, i.nodes);
       const subjectParent = index.nodes.get(i.nodes[0])?.parent;
@@ -335,7 +365,7 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
       setSelected(i.nodes[0]);
       setCenterOn(undefined);
     },
-    [insights, index],
+    [insights, index, ensureVisible],
   );
 
   const selectChange = useCallback(
@@ -346,13 +376,15 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
       const ids = c?.nodes.filter((n) => index.nodes.has(n)) ?? [];
       if (!ids.length) return;
       setMode("map");
+      setJourneyId(undefined);
+      ensureVisible(ids);
       const lca = commonAncestor(index, ids);
       const subjectParent = index.nodes.get(ids[0])?.parent;
       setFocus(lca !== ROOT || ids.length === 1 ? lca : subjectParent && index.nodes.has(subjectParent) ? subjectParent : ROOT);
       setSelected(ids[0]);
       setCenterOn(undefined);
     },
-    [graph, index],
+    [graph, index, ensureVisible],
   );
 
   // The change set as badges: added, edited and removed nodes, added and removed edges.
@@ -383,6 +415,7 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
   useEffect(() => {
     if (mode !== "trace" || !exec) return;
     const ids = [...new Set(exec.steps.map((s) => s.node))];
+    ensureVisible(ids);
     setFocus(commonAncestor(index, ids));
     const pending = pendingStep.current ? exec.steps.findIndex((st) => st.id === pendingStep.current) : -1;
     pendingStep.current = undefined;
@@ -407,16 +440,54 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
 
   // Playback.
   useEffect(() => {
-    if (!playing || !exec) return;
+    if (mode !== "trace" || !playing || !exec) return;
     if (stepIdx >= exec.steps.length - 1) {
       setPlaying(false);
       return;
     }
     const t = setTimeout(() => setStepIdx((i) => i + 1), 1100);
     return () => clearTimeout(t);
-  }, [playing, stepIdx, exec]);
+  }, [mode, playing, stepIdx, exec]);
+
+  const openJourney = useCallback((id: string | undefined) => {
+    setJourneyId(id);
+    setJourneyStep(0);
+    setPlaying(!!id);
+    if (!id) return;
+    setMode("map");
+    setActiveInsight(undefined);
+    setActiveChange(undefined);
+    setSelected(undefined);
+    applyLens("system");
+    goTo(ROOT);
+  }, [applyLens, goTo]);
+
+  useEffect(() => {
+    if (!playing || !journey || jStep === undefined) return;
+    if (jStep >= journey.steps.length - 1) {
+      setPlaying(false);
+      return;
+    }
+    // Long enough to read the sentence.
+    const t = setTimeout(() => setJourneyStep(jStep + 1), 1100 + journey.steps[jStep].text.length * 32);
+    return () => clearTimeout(t);
+  }, [playing, journey, jStep]);
 
   const trace: TraceOverlay | undefined = useMemo(() => {
+    if (journey && jStep !== undefined) {
+      const done = journey.steps.slice(0, jStep + 1);
+      const nodesOf = (steps: typeof done) => new Set(steps.flatMap((s) => [...s.through, s.node]));
+      return {
+        activeNode: journey.steps[jStep].node,
+        visited: nodesOf(done),
+        runs: new Map(),
+        errors: new Set(),
+        traversedEdges: new Set(done.flatMap((s) => s.edges)),
+        // The line that arrives at this step, not every line passed on the way.
+        currentEdge: journey.steps[jStep].edges.at(-1),
+        scope: { nodes: nodesOf(journey.steps), edges: new Set(journey.steps.flatMap((s) => s.edges)) },
+      };
+    }
     if (mode !== "trace" || !exec) return undefined;
     const done = exec.steps.slice(0, stepIdx + 1);
     const runs = new Map<string, number>();
@@ -429,7 +500,7 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
       traversedEdges: new Set(done.map((s) => s.via).filter(Boolean) as string[]),
       currentEdge: step?.via,
     };
-  }, [mode, exec, stepIdx, step]);
+  }, [mode, exec, stepIdx, step, journey, jStep]);
 
   // Live: badge what just changed and follow the agent to it.
   useEffect(() => {
@@ -442,12 +513,13 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
       for (const id of c.added) next.set(id, { kind: "new", at: now });
       return next;
     });
-    if (!followAgent || mode !== "map" || activeInsight) return;
+    if (!followAgent || mode !== "map" || activeInsight || journeyId) return;
     const ids = [...c.added, ...c.changed].filter((id) => index.nodes.has(id));
     const rank = (id: string) => (FOLLOW_RANK[index.nodes.get(id)!.kind] ?? 2) * 2 + (c.added.includes(id) ? 0 : 1);
     const target = ids.sort((a, b) => rank(a) - rank(b))[0];
     if (!target) return;
     const parent = index.nodes.get(target)?.parent;
+    ensureVisible([target]);
     setFocus(parent && index.nodes.has(parent) ? parent : ROOT);
     setCenterOn(target);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -469,13 +541,26 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (["INPUT", "SELECT", "TEXTAREA"].includes((e.target as HTMLElement)?.tagName)) return;
+      if (journey && jStep !== undefined) {
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+          setPlaying(false);
+          setJourneyStep(e.key === "ArrowRight" ? Math.min(journey.steps.length - 1, jStep + 1) : Math.max(0, jStep - 1));
+        }
+        // On a focused button, space already presses it.
+        if (e.key === " " && !(e.target as HTMLElement)?.closest?.("button")) {
+          e.preventDefault();
+          setPlaying((p) => !p);
+        }
+      }
       if (e.key === "Escape") {
+        if (selected) setSelected(undefined);
+        else setJourneyId(undefined);
         setSelected(undefined);
         setActiveInsight(undefined);
         setActiveChange(undefined);
       }
       if (e.key === "Backspace" && focus !== ROOT) {
-        const p = index.nodes.get(focus)?.parent;
+        const p = lens === "system" && system.parts.has(focus) ? undefined : index.nodes.get(focus)?.parent;
         goTo(p && index.nodes.has(p) ? p : ROOT);
       }
       if (mode === "trace" && exec) {
@@ -489,7 +574,7 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [focus, index, mode, exec, goTo]);
+  }, [focus, index, mode, exec, goTo, journey, jStep, selected, lens, system]);
 
   const selectedReal = selected && index.nodes.has(selected) ? selected : undefined;
   const convergence = useMemo(() => checkConvergence(graph, targetPlan), [graph, targetPlan]);
@@ -600,7 +685,28 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
       <Sidebar
         index={index}
         filters={filters}
-        onFilters={setFilters}
+        onFilters={(f) => {
+          setFilters(f);
+          if (f.layers !== filters.layers) setLens("custom");
+        }}
+        lens={lens}
+        lenses={lenses}
+        onLens={(l) => {
+          applyLens(l);
+          setJourneyId(undefined);
+          setActiveInsight(undefined);
+          setActiveChange(undefined);
+          setSelected(undefined);
+          goTo(lensHome(index, l));
+        }}
+        journeys={journeys}
+        activeJourney={journey?.id}
+        journeyStep={jStep ?? 0}
+        onJourney={openJourney}
+        onJourneyStep={(i) => {
+          setJourneyStep(i);
+          setPlaying(false);
+        }}
         onPick={reveal}
         tab={sideTab}
         onTab={setSideTab}
@@ -694,7 +800,20 @@ function Workspace({ graph, name, notice, initialTab, demos, live, llm, theme, o
         )}
         {view.nodes.length === 0 && <div className="canvas-note">Nothing to show here with the current filters.</div>}
         {view.hidden > 0 && !insight && <div className="canvas-note">{view.hidden} less connected nodes are grouped. Search or drill in to see them.</div>}
-        <Legend kinds={new Set(view.edges.map((e) => e.kind))} />
+        {!journey && <Legend kinds={new Set(view.edges.map((e) => e.kind))} />}
+        {journey && jStep !== undefined && (
+          <JourneyPlayer
+            journey={journey}
+            stepIdx={jStep}
+            playing={playing}
+            onStep={(i) => {
+              setJourneyStep(i);
+              setPlaying(false);
+            }}
+            onPlay={setPlaying}
+            onClose={() => openJourney(undefined)}
+          />
+        )}
         {mode === "trace" && exec && (
           <TracePlayer
             index={index}
