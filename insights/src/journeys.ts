@@ -17,6 +17,8 @@ export interface JourneyStep {
 /** One thing the system does, from where it starts to everything it touches. */
 export interface Journey {
   id: string;
+  /** What sets it off. */
+  kind: "request" | "message" | "command" | "job" | "tool" | "action" | "function";
   title: string;
   /** Where it starts, as written in the code: "POST /checkout". */
   entry: string;
@@ -65,8 +67,11 @@ const PLUMBING = /\/(_?health\w*|_?ready\w*|_?live(ness)?|metrics|ping|robots\.t
 /** The handler often says it better than the path: POST /cart is "addToCartHandler". */
 function journeyTitle(endpoint: FlowNode, handler: FlowNode | undefined): string {
   const title = endpointTitle(endpoint.name);
-  const words = plain(handler?.name ?? "").replace(/\b(handler|handle|controller|endpoint|view)\b/g, "").trim();
-  const vague = /^(POST|\*) /.test(endpoint.name) && !/^(Create|Update|Delete) /.test(title) && title !== "Open the home page";
+  // An inline handler is named after its route and says nothing new.
+  const words = plain(handler?.name.includes("/") ? "" : (handler?.name ?? "")).replace(/\b(handler|handle|controller|endpoint|view)\b/g, "").trim();
+  // "PATCH /{id}" and "GET /me" do not say of what; neither does a POST that is not to a collection.
+  const bare = title === endpoint.name || / me$/i.test(title);
+  const vague = bare || (/^(POST|\*) /.test(endpoint.name) && !/^(Create|Update|Delete) /.test(title) && title !== "Open the home page");
   return vague && words.split(" ").length > 1 ? capital(words) : title;
 }
 
@@ -75,8 +80,16 @@ const lineOf = (e: FlowEdge) => {
   return Array.isArray(lines) && typeof lines[0] === "number" ? lines[0] : Number.MAX_SAFE_INTEGER;
 };
 
+/** How each kind of start is told, and what it is called next to the title. */
+const STARTS = {
+  command: (part: string, name: string) => ({ text: `Someone runs "${name}" in ${part}`, entry: `command ${name}` }),
+  job: (part: string, name: string) => ({ text: `${capital(part)} runs on a schedule: ${plain(name)}`, entry: "scheduled job" }),
+  tool: (part: string, name: string) => ({ text: `An agent calls a tool of ${part}: ${name}`, entry: `agent tool ${name}` }),
+  action: (part: string, name: string) => ({ text: `Someone chooses "${plain(name)}" in ${part}`, entry: "button or form" }),
+};
+
 /** The main things a system does, found by following every entry point to where it ends. */
-export function findJourneys(graph: FlowGraph, map: SystemMap = systemMap(graph), limit = 12): Journey[] {
+export function findJourneys(graph: FlowGraph, map: SystemMap = systemMap(graph), limit = 40): Journey[] {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const out = new Map<string, FlowEdge[]>();
   const reads = new Map<string, FlowEdge[]>();
@@ -99,7 +112,7 @@ export function findJourneys(graph: FlowGraph, map: SystemMap = systemMap(graph)
   const nameOf = (id: string | undefined) => (id && byId.get(id)?.name.replace(/\/$/, "")) || "the system";
   const isCode = (n: FlowNode) => n.kind === "function" || (n.kind === "module" && n.metadata?.subkind === "class");
 
-  const walk = (entry: FlowNode, first: JourneyStep, title: string, entryName: string): Journey => {
+  const walk = (entry: FlowNode, first: JourneyStep, title: string, entryName: string, kind: Journey["kind"]): Journey => {
     const steps: JourneyStep[] = [first];
     const seen = new Set([entry.id]);
     const told = new Set<string>();
@@ -110,7 +123,7 @@ export function findJourneys(graph: FlowGraph, map: SystemMap = systemMap(graph)
     /** Continued after everything that happens directly. */
     const later: { edge: FlowEdge; queue: string }[] = [];
 
-    const visit = (id: string, edges: string[], through: string[], sometimes: boolean, isLater: boolean) => {
+    const visit = (id: string, edges: string[], through: string[], sometimes: boolean, isLater: boolean, inCheck = false) => {
       if (visits++ > MAX_WALK) return;
       const here = map.partOf(id);
       let carried = { edges, through };
@@ -132,7 +145,7 @@ export function findJourneys(graph: FlowGraph, map: SystemMap = systemMap(graph)
           const key = `${here}|${verb}|${to}`;
           if (!told.has(key)) {
             told.add(key);
-            tell({ node: to, text: `${capital(nameOf(here))} ${verb} ${n.name}`, ...passed(), ...(maybe ? { sometimes: true } : {}) });
+            tell({ node: to, text: `${capital(nameOf(here))} ${verb} ${/dynamic URL/.test(n.name) ? "an address that is only known when it runs" : n.name}`, ...passed(), ...(maybe ? { sometimes: true } : {}) });
           }
           if (n.kind === "queue") for (const c of out.get(to) ?? []) later.push({ edge: c, queue: to });
           continue;
@@ -151,17 +164,20 @@ export function findJourneys(graph: FlowGraph, map: SystemMap = systemMap(graph)
         const there = map.partOf(to);
         if (there) reach.add(there);
         const words = plain(n.name);
-        if (SAFEGUARD_NAME.test(n.name) && !/error|response|message/i.test(n.name)) {
+        const isCheck = SAFEGUARD_NAME.test(n.name) && !/error|response|message|document/i.test(n.name);
+        // How a check works inside, and small questions ("is empty"), are detail.
+        const detail = (inCheck && there === here) || /^(is|has|can|should) /.test(words);
+        if (isCheck && !detail) {
           tell({ node: to, text: `${capital(nameOf(there))} runs a check: ${words}`, ...passed(), ...(maybe ? { sometimes: true } : {}) });
-          visit(to, [], [], maybe, isLater);
-        } else if (there !== here) {
-          tell({ node: to, text: `${capital(nameOf(here))} uses ${nameOf(there)} to ${words}`, ...passed(), ...(maybe ? { sometimes: true } : {}) });
+          visit(to, [], [], maybe, isLater, true);
+        } else if (there !== here && !detail) {
+          tell({ node: to, text: `${capital(nameOf(here))} uses ${nameOf(there)}: ${words}`, ...passed(), ...(maybe ? { sometimes: true } : {}) });
           visit(to, [], [], maybe, isLater);
         } else {
           // Inside the same part: part of the way, not a step of its own.
           const p = passed();
           const before = steps.length;
-          visit(to, p.edges, p.through, maybe, isLater);
+          visit(to, p.edges, p.through, maybe, isLater, inCheck);
           if (steps.length === before) {
             // Nothing worth telling came of it, but it still belongs to this step.
             const last = steps[steps.length - 1];
@@ -191,7 +207,7 @@ export function findJourneys(graph: FlowGraph, map: SystemMap = systemMap(graph)
         visit(to, [], [], false, true);
       }
     }
-    return { id: `journey:${entry.id}`, title, entry: entryName, steps, reach: [...reach] };
+    return { id: `journey:${entry.id}`, kind, title, entry: entryName, steps, reach: [...reach] };
   };
 
   const journeys: Journey[] = [];
@@ -200,23 +216,34 @@ export function findJourneys(graph: FlowGraph, map: SystemMap = systemMap(graph)
     // Called by the system itself: a step inside another journey, not where one starts.
     if ((incoming.get(n.id) ?? []).some((e) => map.parts.has(map.partOf(e.from.node) ?? ""))) continue;
     const part = nameOf(map.partOf(n.id));
-    journeys.push(walk(n, { node: n.id, text: `A request arrives at ${part}: ${n.name}`, edges: [], through: [n.id] }, journeyTitle(n, byId.get(out.get(n.id)![0].to.node)), n.name));
+    // Registered more than once: what comes first prepares the request, the last one answers it.
+    const handler = [...out.get(n.id)!].sort((a, b) => lineOf(b) - lineOf(a))[0];
+    journeys.push(walk(n, { node: n.id, text: `A request arrives at ${part}: ${n.name}`, edges: [], through: [n.id] }, journeyTitle(n, byId.get(handler.to.node)), n.name, "request"));
   }
   for (const n of graph.nodes) {
     if (n.kind !== "queue" || !map.resources.has(n.id) || incoming.get(n.id)?.length || !out.get(n.id)?.length) continue;
-    const j = walk(n, { node: n.id, text: `A message arrives: ${n.name}`, edges: [], through: [n.id] }, `When ${plain(n.name)} arrives`, n.name);
+    const j = walk(n, { node: n.id, text: `A message arrives: ${n.name}`, edges: [], through: [n.id] }, `When ${plain(n.name)} arrives`, n.name, "message");
     journeys.push(j);
   }
-  // Programs without endpoints start at functions that nothing calls.
+  for (const n of graph.nodes) {
+    const entries = n.metadata?.entries as { kind: keyof typeof STARTS; name: string }[] | undefined;
+    if (!entries?.length || !usable(n) || !map.partOf(n.id)) continue;
+    // One function can be started in several ways; the first is how people know it.
+    const { kind, name } = entries[0];
+    if (!STARTS[kind]) continue;
+    const start = STARTS[kind](nameOf(map.partOf(n.id)), name);
+    journeys.push(walk(n, { node: n.id, text: start.text, edges: [], through: [n.id] }, capital(plain(name)), start.entry, kind));
+  }
+  // Still nothing: functions that nobody calls are the best guess.
   const program = !journeys.length;
   if (program) {
     const roots = graph.nodes.filter((n) => n.kind === "function" && n.name !== "constructor" && usable(n) && map.partOf(n.id) && (out.get(n.id)?.length ?? 0) > 1 && !(incoming.get(n.id) ?? []).some((e) => byId.get(e.from.node)?.kind === "function"));
-    for (const n of roots) journeys.push(walk(n, { node: n.id, text: `${capital(nameOf(map.partOf(n.id)))} starts: ${plain(n.name)}`, edges: [], through: [n.id] }, n.name === "main" ? `Run ${nameOf(map.partOf(n.id))}` : capital(plain(n.name)), n.name));
+    for (const n of roots) journeys.push(walk(n, { node: n.id, text: `${capital(nameOf(map.partOf(n.id)))} starts: ${plain(n.name)}`, edges: [], through: [n.id] }, n.name === "main" ? `Run ${nameOf(map.partOf(n.id))}` : capital(plain(n.name)), n.name, "function"));
   }
 
   return journeys
     // A function that nothing calls is only a story when it leads somewhere else.
-    .filter((j) => j.steps.length > 1 && (!program || j.reach.length > 1))
+    .filter((j) => j.steps.length > 1 && ((j.kind !== "function" && j.kind !== "action") || j.reach.length > 1))
     .sort((a, b) => b.reach.length - a.reach.length || b.steps.length - a.steps.length || a.title.localeCompare(b.title))
     .slice(0, program ? Math.min(limit, 5) : limit);
 }

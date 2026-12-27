@@ -1,6 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import type { Port } from "@breadth/schema";
 import { emptyModel, type Def, type FileModel } from "./model.js";
+import { commandName, isRealCommand, picksCommand } from "./entries.js";
 import { MIN_FINGERPRINT } from "./python.js";
 import { argIdentifiers, argValue, calleeParts, fingerprint, firstLine, namedArgs, runsConditionally, stringLiteral, truncate } from "./util.js";
 
@@ -183,6 +184,42 @@ export function extractGo(path: string, root: Node): FileModel {
         if (args) visit(args, ctx);
         return;
       }
+      case "composite_literal": {
+        // &cobra.Command{Use: "scan [path]", RunE: runScan}, &cli.Command{Name: "scan", Action: func(...) {...}}
+        if (!/^(cobra|cli)\.Command$/.test(node.childForFieldName("type")?.text ?? "")) break;
+        const fields = new Map<string, Node>();
+        for (const el of node.childForFieldName("body")?.namedChildren ?? []) {
+          if (el?.type !== "keyed_element") continue;
+          const [k, v] = el.namedChildren;
+          const value = v?.type === "literal_element" ? v.namedChildren[0] : v;
+          if (k && value) fields.set(k.text, value);
+        }
+        const use = fields.get("Use") ?? fields.get("Name");
+        const lit = use ? stringLiteral(use) : undefined;
+        const run = fields.get("RunE") ?? fields.get("Run") ?? fields.get("Action");
+        for (const v of fields.values()) if (v !== run) visit(v, ctx);
+        if (!run) return;
+        const name = lit ? commandName(lit) : "";
+        const qual = `command:${name}`;
+        if (name && run.type === "func_literal" && !defs.has(qual)) {
+          visitFunc(run, ctx, { name, qual });
+          m.entries.push({ kind: "command", name, qual, from: ctx.def });
+        } else {
+          if (name && /^[\w.]+$/.test(run.text)) m.entries.push({ kind: "command", name, ref: run.text, from: ctx.def });
+          visit(run, ctx);
+        }
+        return;
+      }
+      case "expression_switch_statement": {
+        if (!picksCommand(node.childForFieldName("value")?.text ?? "")) break;
+        for (const c of node.namedChildren) {
+          if (c?.type !== "expression_case") continue;
+          const lit = c.childForFieldName("value")?.namedChildren.map((x) => (x ? stringLiteral(x) : undefined)).find((x) => x && isRealCommand(x));
+          const call = c.descendantsOfType("call_expression").find((x) => x?.childForFieldName("function")?.type === "identifier");
+          if (lit && call) m.entries.push({ kind: "command", name: lit, ref: call.childForFieldName("function")!.text, from: ctx.def });
+        }
+        break;
+      }
       case "short_var_declaration":
       case "assignment_statement": {
         const left = node.childForFieldName("left");
@@ -234,8 +271,8 @@ export function extractGo(path: string, root: Node): FileModel {
     for (const c of node.namedChildren) if (c) visit(c, runsConditionally(node, c, CONDITIONALS) ? { ...next, conditional: true } : next);
   };
 
-  const visitFunc = (node: Node, ctx: Ctx) => {
-    const name = node.childForFieldName("name")?.text;
+  const visitFunc = (node: Node, ctx: Ctx, entry?: { name: string; qual: string }) => {
+    const name = entry?.name ?? node.childForFieldName("name")?.text;
     if (!name) return;
     let cls: string | undefined;
     let recv: string | undefined;
@@ -244,7 +281,7 @@ export function extractGo(path: string, root: Node): FileModel {
       cls = goType(r?.childForFieldName("type"))?.[0];
       recv = r?.childForFieldName("name")?.text;
     }
-    const qual = cls ? `${cls}.${name}` : name;
+    const qual = entry?.qual ?? (cls ? `${cls}.${name}` : name);
     if (defs.has(qual)) return;
     const params = goParams(node.childForFieldName("parameters"));
     const body = node.childForFieldName("body");
@@ -284,7 +321,7 @@ export function extractGo(path: string, root: Node): FileModel {
     if (!d.parentQual && d.type !== "method" && exported(d.name)) m.exports.push(d.name);
   }
   // main() and init() run without being called
-  for (const d of m.defs) if (!d.parentQual && (d.name === "main" || d.name === "init")) d.visibility = "exported";
+  for (const d of m.defs) if (!d.parentQual && (d.name === "main" || d.name === "init" || d.qual.startsWith("command:"))) d.visibility = "exported";
   m.valueRefs = [...valueRefs];
   // short_var_declaration constants inside functions too: bucket := os.Getenv("BUCKET")
   for (const decl of root.descendantsOfType("short_var_declaration")) {

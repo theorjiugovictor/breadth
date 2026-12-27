@@ -93,6 +93,25 @@ describe("findJourneys", () => {
     expect(j.steps.map((s) => s.text)).toEqual(["A request arrives at s1: POST /go", "S1 announces q", "S2 picks up q", "S2 announces q"]);
   });
 
+  it("starts at commands, jobs and agent tools, and at buttons that lead somewhere", () => {
+    const fn = (id: string, parent: string, entries?: { kind: string; name: string }[]) => ({ id, name: id, kind: "function" as const, layer: "code" as const, parent, metadata: entries && { entries } });
+    const n = (id: string, kind: any) => ({ id, name: id, kind, layer: "code" as const });
+    const g: FlowGraph = {
+      version: SCHEMA_VERSION,
+      nodes: [
+        n("cli", "service"), n("core", "service"), n("db", "datastore"),
+        fn("cmdScan", "cli", [{ kind: "command", name: "scan" }]), fn("find", "cli", [{ kind: "tool", name: "find_nodes" }]), fn("tidy", "core", [{ kind: "job", name: "tidyUp" }]),
+        fn("close", "cli", [{ kind: "action", name: "close" }]), fn("local", "cli"), fn("save", "cli", [{ kind: "action", name: "saveOrder" }]), fn("runAll", "core"), fn("isEmpty", "core"), fn("validateAll", "core"), fn("validatorFor", "core"),
+      ],
+      edges: [["cmdScan", "isEmpty"], ["cmdScan", "runAll"], ["runAll", "validateAll"], ["validateAll", "validatorFor"], ["find", "runAll"], ["tidy", "db"], ["close", "local"], ["save", "runAll"]].map(([a, b], i) => ({ id: `e${i}`, from: { node: a }, to: { node: b }, kind: b === "db" ? ("write" as const) : ("call" as const) })),
+    };
+    const js = findJourneys(g);
+    expect(js.map((j) => [j.kind, j.title]).sort()).toEqual([["action", "Save order"], ["command", "Scan"], ["job", "Tidy up"], ["tool", "Find nodes"]]);
+    // A check inside a check and a small question are not steps.
+    expect(js.find((j) => j.kind === "command")!.steps.map((s) => s.text)).toEqual(['Someone runs "scan" in cli', "Cli uses core: run all", "Core runs a check: validate all"]);
+    expect(js.find((j) => j.kind === "job")!.steps[0].text).toBe("Core runs on a schedule: tidy up");
+  });
+
   it("names endpoints in plain words", () => {
     for (const [endpoint, title] of [["POST /api/v1/orders", "Create order"], ["GET /orders", "List orders"], ["GET /orders/{id}", "View order"], ["DELETE /users/:id", "Delete user"], ["PATCH /users/:id", "Update user"], ["POST /orders/:id/cancel", "Cancel order"], ["GET /cart", "View cart"], ["GET /", "Open the home page"], ["* /cart/checkout", "Checkout"], ["POST /categories", "Create category"]]) {
       expect(endpointTitle(endpoint)).toBe(title);

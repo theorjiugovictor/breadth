@@ -1,6 +1,8 @@
 import * as posix from "./posix.js";
 import { edgeId, SCHEMA_VERSION, type EdgeKind, type FlowEdge, type FlowGraph, type FlowNode, type Port } from "@breadth/schema";
 import type { CallSite, Def, FileModel, ImportBinding } from "./model.js";
+import type { Entry } from "./model.js";
+import { callEntry, decoratorEntry } from "./entries.js";
 import { grpcLinks, type ProtoService } from "./grpc.js";
 import { AWS_PACKAGES, cloudAccess, dynamoTableOf, type AwsService, type CloudAccess } from "./cloud.js";
 import {
@@ -605,7 +607,11 @@ export function buildGraph(input: BuildInput): FlowGraph {
         if (py) {
           const methods = py[3].match(/methods\s*=\s*\[\s*["'](\w+)/);
           const verb = py[1] === "route" || py[1] === "api_route" ? (methods?.[1] ?? "GET") : py[1] === "websocket" ? "WS" : py[1];
-          r = { method: verb, path: py[2], fw: f.lang === "python" ? "python" : "js" };
+          // router = APIRouter(prefix="/items"), bp = Blueprint("items", __name__, url_prefix="/items")
+          const routers = dec.startsWith("app.") ? [] : f.calls.filter((c) => !c.from && /^(APIRouter|Blueprint)$/.test(c.parts[c.parts.length - 1]));
+          const given = routers.length === 1 ? (routers[0].kwargs?.prefix ?? routers[0].kwargs?.url_prefix) : undefined;
+          const prefix = given?.startsWith("/") ? given.replace(/\/$/, "") : "";
+          r = { method: verb, path: prefix && py[2] === "/" ? prefix : prefix + py[2], fw: f.lang === "python" ? "python" : "js" };
         }
         const nest = dec.match(/^(Get|Post|Put|Patch|Delete|All|Head|Options)\(\s*(?:["'`]([^"'`]*)["'`])?/);
         if (nest) {
@@ -656,8 +662,33 @@ export function buildGraph(input: BuildInput): FlowGraph {
       routeSites.add(c);
       const id = addRoute(f, c.parts[1] === "all" ? "*" : c.parts[1], c.firstArg, c.line, "js");
       const handler = [...(c.argNames ?? [])].reverse().map((n) => resolveInScope(f, c.from, n.split(".")[0])).find((t) => t?.kind === "def");
-      const target = handler && handler.kind === "def" ? ids.def(handler.file, handler.qual) : fromNodeId(f, c.from);
+      const target = c.inline ? ids.def(f.path, c.inline) : handler && handler.kind === "def" ? ids.def(handler.file, handler.qual) : fromNodeId(f, c.from);
       addEdge("call", id, target, { line: c.line, file: f.path }, { protocol: "http" });
+    }
+  }
+
+  // ---------- other starting points: commands, jobs, agent tools, buttons ----------
+  const methodOfPackage = (f: FileModel, name: string): string | undefined => {
+    const own = name.includes(".") ? [f, ...(f.lang === "go" ? siblings(f) : [])].flatMap((x) => x.defs.filter((d) => d.type === "method" && d.name === name.split(".").pop()).map((d) => ids.def(x.path, d.qual))) : [];
+    return own.length === 1 ? own[0] : undefined;
+  };
+  for (const f of files) {
+    if (TEST_FILE.test(f.path)) continue;
+    const found: Entry[] = [...f.entries, ...f.calls.flatMap((c) => callEntry(c) ?? [])];
+    for (const d of f.defs) for (const dec of d.decorators ?? []) {
+      const e = decoratorEntry(f.lang, dec, d);
+      if (e) found.push({ ...e, from: "" });
+    }
+    for (const e of found) {
+      let id = [e.qual, e.orQual].filter((q): q is string => !!q).map((q) => ids.def(f.path, q)).find((x) => nodes.has(x));
+      if (!id && e.ref) {
+        const t = e.ref.includes(".") ? undefined : resolveInScope(f, e.from, e.ref);
+        id = t?.kind === "def" ? ids.def(t.file, t.qual) : methodOfPackage(f, e.ref);
+      }
+      const n = id ? nodes.get(id) : undefined;
+      if (n?.kind !== "function") continue;
+      const list = (n.metadata?.entries as { kind: string; name: string }[] | undefined) ?? [];
+      if (!list.some((x) => x.kind === e.kind && x.name === e.name)) n.metadata = { ...n.metadata, entries: [...list, { kind: e.kind, name: e.name }] };
     }
   }
 

@@ -1,6 +1,7 @@
 import type { Node } from "web-tree-sitter";
 import type { Port } from "@breadth/schema";
 import { emptyModel, type Def, type FileModel } from "./model.js";
+import { isRealCommand, picksCommand } from "./entries.js";
 import { argIdentifiers, calleeParts, collectConstants, fingerprint, firstLine, namedArgs, runsConditionally, stringLiteral, truncate, typeParts } from "./util.js";
 
 const LOOPS = new Set([
@@ -126,6 +127,18 @@ export function extractPython(path: string, root: Node): FileModel {
         const body = node.childForFieldName("body");
         for (const c of node.namedChildren) if (c) visit(c, c === body ? { ...ctx, guarded: true } : ctx);
         return;
+      }
+      case "if_statement":
+      case "elif_clause": {
+        // if args.command == "scan": cmd_scan(args)
+        const test = node.childForFieldName("condition");
+        const [left, right] = test?.type === "comparison_operator" && test.children.some((c) => c?.text === "==") ? test.namedChildren : [];
+        const lit = right ? stringLiteral(right) : undefined;
+        if (left && lit && isRealCommand(lit) && picksCommand(left.text)) {
+          const call = node.childForFieldName("consequence")?.descendantsOfType("call").find((c) => c?.childForFieldName("function")?.type === "identifier" && !/^(print|len|str|int|list|dict|open)$/.test(c.childForFieldName("function")!.text));
+          if (call) m.entries.push({ kind: "command", name: lit, ref: call.childForFieldName("function")!.text, from: ctx.def });
+        }
+        break;
       }
       case "global_statement":
         for (const c of node.namedChildren) if (c?.type === "identifier") ctx.globalsDeclared.add(c.text);

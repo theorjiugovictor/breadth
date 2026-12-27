@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react";
-import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw, Route, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Bot, ChevronLeft, ChevronRight, CirclePlay, Clock, Inbox, MousePointerClick, Pause, Play, RotateCcw, Route, Terminal, X, type LucideIcon } from "lucide-react";
 import type { Journey } from "@breadth/insights";
 
 /** "sometimes" and "later" are what a list of steps cannot show by itself. */
@@ -8,17 +8,24 @@ function When({ step }: { step: Journey["steps"][number] }) {
   return when ? <span className="journey-when">{when}</span> : null;
 }
 
+/** What sets a journey off, at a glance. */
+const START: Record<Journey["kind"], LucideIcon> = { request: Route, message: Inbox, command: Terminal, job: Clock, tool: Bot, action: MousePointerClick, function: CirclePlay };
+const FEW = 8;
+
 export function JourneyList({ journeys, active, stepIdx, onOpen, onStep }: { journeys: Journey[]; active?: string; stepIdx: number; onOpen: (id: string | undefined) => void; onStep: (i: number) => void }) {
+  const [all, setAll] = useState(false);
   if (!journeys.length) return null;
+  const shown = all ? journeys : journeys.filter((j, i) => i < FEW || j.id === active);
   return (
     <div className="group journeys">
       <div className="section-title">What this system does</div>
-      {journeys.map((j) => {
+      {shown.map((j) => {
         const on = j.id === active;
+        const Icon = START[j.kind];
         return (
           <div key={j.id} className={`journey${on ? " on" : ""}`}>
             <button className="journey-head" onClick={() => onOpen(on ? undefined : j.id)} aria-expanded={on}>
-              <Route size={15} />
+              <Icon size={15} />
               <span className="journey-title">
                 {j.title}
                 <small>{j.entry}</small>
@@ -42,6 +49,11 @@ export function JourneyList({ journeys, active, stepIdx, onOpen, onStep }: { jou
           </div>
         );
       })}
+      {journeys.length > FEW && (
+        <button className="journey-more" onClick={() => setAll(!all)} aria-expanded={all}>
+          {all ? "Show fewer" : `Show all ${journeys.length}`}
+        </button>
+      )}
     </div>
   );
 }

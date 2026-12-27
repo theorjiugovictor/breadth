@@ -30,7 +30,8 @@ await new Promise((r) => setTimeout(r, 1200));
 const outDirs = [join(root, "docs/img"), join(root, "site/assets")];
 for (const d of outDirs) mkdirSync(d, { recursive: true });
 
-const browser = await chromium.launch();
+// CHROME=/usr/bin/google-chrome uses an installed browser instead of the downloaded one.
+const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME, args: ["--no-sandbox"] } : {});
 async function shot(name, theme, steps, at = url) {
   const page = await browser.newPage({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1 });
   await page.addInitScript((t) => localStorage.setItem("breadth-theme", t), theme);
@@ -42,30 +43,17 @@ async function shot(name, theme, steps, at = url) {
   await page.close();
 }
 
-const dblclick = async (page, name) => {
-  const box = await page.locator(".react-flow__node", { has: page.locator(".card-name", { hasText: new RegExp(`^${name}$`) }) }).first().boundingBox();
-  await page.mouse.move(box.x + 60, box.y + 25);
-  await page.mouse.down();
-  await page.mouse.up();
-  await page.mouse.down({ clickCount: 2 });
-  await page.mouse.up({ clickCount: 2 });
-  await page.waitForTimeout(1200);
+// Map: the first screen, with the journeys on the left
+await shot("map", "light", async () => {});
+// Journey: a checkout, a few steps in
+const journey = async (page) => {
+  await page.getByRole("button", { name: /^Checkout/ }).click();
+  for (let i = 0; i < 7; i++) await page.keyboard.press("ArrowRight");
+  await page.mouse.move(800, 990);
+  await page.waitForTimeout(600);
 };
-
-// Map: the shop's services
-await shot("map", "light", async (page) => {
-  await dblclick(page, "shop");
-  await dblclick(page, "services/");
-  await page.keyboard.press("Escape");
-});
-// Trace: replaying a checkout, inside the orders service
-const trace = async (page) => {
-  await page.getByRole("tab", { name: "Trace" }).click();
-  await page.waitForTimeout(800);
-  for (let i = 0; i < 6; i++) await page.keyboard.press("ArrowRight");
-  await page.waitForTimeout(1500);
-};
-await shot("hero-light", "light", trace);
+await shot("hero-light", "light", journey);
+await shot("hero-dark", "dark", journey);
 // Insights: the N+1 finding highlighted on the canvas
 await shot("insights", "light", async (page) => {
   await page.getByRole("tab", { name: /Insights/ }).click();
@@ -73,7 +61,6 @@ await shot("insights", "light", async (page) => {
   await page.locator(".insight", { hasText: "calls get_price in a loop" }).first().click();
   await page.waitForTimeout(1800);
 });
-await shot("hero-dark", "dark", trace);
 // Diff: an agent-written pull request, with the removed fraud check selected
 await shot(
   "diff",
